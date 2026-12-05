@@ -9,7 +9,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 An RPG with an overworld and a battle minigame, written against the planned API. This is the design target, not
 compiling code yet.
 
-## Modules, events, and requests
+## Events, requests, and phases
 
 <!--
 SPDX-SnippetBegin
@@ -17,42 +17,41 @@ SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
 SPDX-License-Identifier: MIT
 -->
 ```rust,ignore
-/// Overworld state the UI needs in order to draw the map.
-pub struct OverworldModule {
-   pub level: Box<Level>,
-   pub time_of_day: GameTimeOfDay,
-   pub party_location: Vector2i,
-   pub party: Vec<Character>,
-}
-impl Module for OverworldModule {} // `name()` defaults to the type name.
-
 pub enum PartyInput {
    Move { direction: Direction },
    Rest { hours: NonZeroU8 },
    UseItem { item_idx: usize },
 }
 
-/// Who sees a message first. The variant declared last runs first: mods, then the rules, then the UI.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-pub enum Priority { Ui, Rules, Mods }
-
-/// A request: the game can't continue until it knows what the party does next.
+/// A request: the game can't continue until the player decides what the party does next.
 pub struct PartyInputRequest;
-impl Request for PartyInputRequest {
-   type Response = PartyInput;
-   type Priority = Priority;
-}
+impl Request for PartyInputRequest { type Response = PartyInput; }
 
-/// Events: declared explicitly with the `Event` trait.
+/// Events: declared explicitly with the `Event` trait. Only the UI listens to them, and the order of its listeners
+/// doesn't matter here.
 pub struct PartyMovedEvent { pub direction: Direction }
-impl Event for PartyMovedEvent { type Priority = Priority; }
+impl Event for PartyMovedEvent { type Priority = (); }
 
 pub struct PartyRestedEvent { pub hours: NonZeroU8 }
-impl Event for PartyRestedEvent { type Priority = Priority; }
+impl Event for PartyRestedEvent { type Priority = (); }
+
+/// Who sees a phase first. The variant declared last runs first: mods, then the rules, then the phase's body.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub enum Priority { Rules, Mods }
+
+/// Phases: sections of the game that hooks can override.
+pub struct ChooseActionPhase;
+impl Phase for ChooseActionPhase { type Output = PartyInput; type Priority = Priority; }
+
+pub struct MovePhase { pub direction: Direction }
+impl Phase for MovePhase { type Output = (); type Priority = Priority; }
 ```
 <!-- SPDX-SnippetEnd -->
 
-## Setup
+## The game type
+
+The game value holds the whole playthrough. Its public fields are what the UI draws, with `host.game()`; the rest is
+private to the `rpg` crate.
 
 <!--
 SPDX-SnippetBegin
@@ -60,27 +59,52 @@ SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
 SPDX-License-Identifier: MIT
 -->
 ```rust,ignore
-/// Everything needed to start (or resume) a playthrough.
-pub struct Setup {
-   pub level: Box<Level>,
-   pub party: Vec<Character>,
+/// Everything needed to start (or resume) a playthrough, and everything the UI may look at.
+pub struct Rpg {
+   pub overworld: Overworld,
    pub inventory: Inventory,
+   pub battle: Battle,
+   /// The party's status effects, each owning the handles of the hooks that implement it. See "Handles".
+   pub effects: Effects,
+   /// The handles of the hooks that last the whole game: the game's own rules, and its mods'.
+   handles: Vec<Handle>,
+   /// Installed during setup, after the game's own hooks. See "A mod that overrides behavior".
+   mods: Vec<Box<dyn Mod>>,
 }
 
-impl posturn::Setup for Setup {
-   type Outcome = Infallible; // The game never ends.
+/// Overworld state the UI needs in order to draw the map.
+pub struct Overworld {
+   pub level: Box<Level>,
+   pub time_of_day: GameTimeOfDay,
+   pub party_location: Vector2i,
+   pub party: Vec<Character>,
+}
 
-   fn set_up(self, registry: &mut Registry) -> impl AsyncFnOnce(CtxMut) -> Infallible + 'static {
-      registry.insert(OverworldModule::new(self.level, self.party));
-      registry.insert(InventoryModule::new(self.inventory));
-      registry.insert(BattleModule::default()); // No battle in progress yet, but the module exists from the start.
+impl Rpg {
+   pub fn from_save(save: &Save) -> Self;
 
-      // React to our own move event, so that mods (at a higher priority) can wrap or override the default. It's part
-      // of the rules for the whole game, so it gives up its handle.
-      registry.on_event(Priority::Rules, on_party_moved).forever();
-
-      async move |ctx: CtxMut| play(ctx).await
+   pub fn with_mod(mut self, game_mod: impl Mod + 'static) -> Self {
+      self.mods.push(Box::new(game_mod));
+      self
    }
+}
+
+/// The game never ends (`play` loops forever): its `Output` is `Infallible`, and it doesn't implement `GameOver`, so
+/// its `game::Ctx` has no `game_over` to call.
+impl Game for Rpg {
+   type Output = Infallible;
+
+   fn set_up(&mut self, registry: &mut Registry<Self>) {
+      // Hook our own move phase, so that mods (at a higher priority) can wrap or override it. It's part of the rules
+      // for the whole game, so the game value (which lives as long as the game) keeps its handle.
+      self.handles.push(registry.on_phase(Priority::Rules, after_move));
+
+      for game_mod in self.mods.drain(..) {
+         self.handles.extend(game_mod.install(registry));
+      }
+   }
+
+   // `play`: see "The game", below.
 }
 ```
 <!-- SPDX-SnippetEnd -->
@@ -93,18 +117,17 @@ SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
 SPDX-License-Identifier: MIT
 -->
 ```rust,ignore
-async fn play(mut ctx: CtxMut) -> Infallible {
+// In `impl Game for Rpg`, continued. From here on, the game value is reached with `ctx.game()` and `ctx.game_mut()`.
+async fn play(mut ctx: game::Ctx<Self>) -> Infallible {
    loop {
-      match ctx.submit(PartyInputRequest).await {
-         PartyInput::Move { direction } => {
-            // A temporary borrow, dropped at the end of the statement.
-            let moved = ctx.borrow_mut::<OverworldModule>().try_move(direction);
-            if moved {
-               ctx.emit(PartyMovedEvent { direction }).await;
-            }
-         }
+      // A phase whose body asks the player, so that hooks may answer instead.
+      let input = ctx.run(ChooseActionPhase, async |ctx: &mut game::Ctx<Rpg>, _| {
+         ctx.submit(PartyInputRequest).await
+      }).await;
+      match input {
+         PartyInput::Move { direction } => ctx.run(MovePhase { direction }, move_party).await,
          PartyInput::Rest { hours } => {
-            ctx.borrow_mut::<OverworldModule>().time_of_day += GameDuration::hours(hours.get());
+            ctx.game_mut().overworld.time_of_day += GameDuration::hours(hours.get());
             ctx.emit(PartyRestedEvent { hours }).await;
          }
          PartyInput::UseItem { item_idx } => {
@@ -115,29 +138,40 @@ async fn play(mut ctx: CtxMut) -> Infallible {
    }
 }
 
-async fn on_party_moved(ctx: &mut CtxMut, ev: PartyMovedEvent, next: event::Next<PartyMovedEvent>) {
-   ctx.borrow_mut::<OverworldModule>().time_of_day += GameDuration::minutes(1);
+/// The body of `MovePhase`: the move itself.
+async fn move_party(ctx: &mut game::Ctx<Rpg>, phase: MovePhase) {
+   // A temporary borrow, dropped at the end of the statement.
+   let moved = ctx.game_mut().overworld.try_move(phase.direction);
+   if moved {
+      ctx.emit(PartyMovedEvent { direction: phase.direction }).await; // The UI animates the walk.
+   }
+}
+
+/// The game's own rules for a move, hooked at `Priority::Rules`: everything that follows a step.
+async fn after_move(ctx: &mut game::Ctx<Rpg>, phase: MovePhase, next: phase::Next<MovePhase, Rpg>) {
+   next.forward(ctx, phase).await; // The move itself, and anything hooked below this.
+
+   ctx.game_mut().overworld.time_of_day += GameDuration::minutes(1);
 
    // Scripts may play animations, ask questions, or start a battle before returning here.
-   evaluate_triggers(ctx, &ev).await;
+   evaluate_triggers(ctx).await;
 
-   if ctx.borrow::<BattleModule>().is_battle_in_progress() {
-      // The whole battle minigame runs here. The UI switches screens when it sees the battle start; see "The UI".
+   // The borrow in an `if` condition ends with the condition, before the block runs.
+   if ctx.game().battle.is_in_progress() {
+      // The whole battle minigame runs here, and returns its result like any `async fn`. The UI switches screens when
+      // it sees the battle start; see "The UI".
       let outcome = battle::play(ctx).await;
       if outcome.is_defeat() {
-         ctx.borrow_mut::<OverworldModule>().respawn_party();
+         ctx.game_mut().overworld.respawn_party();
       }
    }
-
-   // Let the rest of the chain (ultimately, the UI's walk animation) see the move.
-   next.forward(ctx, ev).await
 }
 ```
 <!-- SPDX-SnippetEnd -->
 
-Every module borrow here ends before the next `await`. Writing, say,
-`let overworld = ctx.borrow_mut::<OverworldModule>();` and then awaiting an emit while `overworld` is still in use
-would not compile.
+Every borrow of the game here ends before the next `await`. Writing, say, `let rpg = ctx.game_mut();` and then awaiting
+an emit while `rpg` is still in use would not compile, and neither would an `if let` that borrows the game around an
+`await` (see [The borrowing rule](./host.md#the-borrowing-rule)).
 
 ## The UI
 
@@ -148,48 +182,48 @@ SPDX-License-Identifier: MIT
 -->
 ```rust,ignore
 let ui = Rc::new(RefCell::new(Ui::new()));
-let mut host = Host::new(rpg::Setup::from_save(&save));
+let mut host = Host::new(Rpg::from_save(&save)); // Host<Rpg>
 
-// The overworld screen's listeners, at the bottom of each chain. They stay registered while it's open.
+// The overworld screen's listeners and handlers. They stay registered while it's open.
 let mut overworld_screen = OverworldScreen::open(&host, &ui);
 let mut battle_screen = None;
 
 loop {
    host.step(); // No-op while the UI still holds a resume handle.
 
-   // Switch screens between steps. The UI can't register listeners from inside a callback, which can't reach the
+   // Switch screens between steps. The UI can't register handlers from inside a callback, which can't reach the
    // `Host`; so the battle-start listener keeps its `event::Resume`, and the game waits here until the switch is done.
    if ui.borrow().battle_starting() && battle_screen.is_none() {
-      battle_screen = Some(BattleScreen::open(&host, &ui)); // Registers the battle's listeners...
+      battle_screen = Some(BattleScreen::open(&host, &ui)); // Registers the battle's handlers...
       ui.borrow_mut().release_battle_start(); // ...then drops the `event::Resume`, letting the battle begin.
    }
    if ui.borrow().battle_ended() {
-      battle_screen = None; // Drops its handles, which unregisters its listeners.
+      battle_screen = None; // Drops its handles, which unregisters its listeners and handlers.
    }
 
-   let overworld = host.borrow::<OverworldModule>();
-   ui.borrow_mut().update_and_render(&overworld); // May use a stored resume handle.
+   let rpg = host.game();
+   ui.borrow_mut().update_and_render(&rpg.overworld); // May use a stored resume handle.
 }
 
 impl OverworldScreen {
-   fn open(host: &Host<Infallible>, ui: &Rc<RefCell<Ui>>) -> Self {
+   fn open(host: &Host<Rpg>, ui: &Rc<RefCell<Ui>>) -> Self {
       let u = ui.clone();
-      let prompt = host.on_request(Priority::Ui, move |ctx, _: &PartyInputRequest, resume| {
-         u.borrow_mut().prompt_party(ctx, resume)
+      let prompt = host.on_request(move |ctx, _: &PartyInputRequest, resume| {
+         u.borrow_mut().prompt_party(ctx, resume) // `ctx.game()` shows what the party can do.
       });
       let u = ui.clone();
-      let walk = host.on_event(Priority::Ui, move |_ctx, ev: &PartyMovedEvent, resume| {
+      let walk = host.on_event((), move |_ctx, ev: &PartyMovedEvent, resume| {
          u.borrow_mut().animate_walk(ev.direction, resume)
       });
       let u = ui.clone();
-      let rest = host.on_event(Priority::Ui, move |_ctx, ev: &PartyRestedEvent, resume| {
+      let rest = host.on_event((), move |_ctx, ev: &PartyRestedEvent, resume| {
          u.borrow_mut().fade_to_black(ev.hours, resume)
       });
       let u = ui.clone();
-      let battle = host.on_event(Priority::Ui, move |_ctx, _: &BattleStartedEvent, resume| {
+      let battle = host.on_event((), move |_ctx, _: &BattleStartedEvent, resume| {
          u.borrow_mut().hold_battle_start(resume) // Kept until the battle screen is open.
       });
-      OverworldScreen { requests: vec![prompt], events: vec![walk, rest, battle] }
+      OverworldScreen { handles: vec![prompt, walk, rest, battle] }
    }
 }
 ```
@@ -197,11 +231,15 @@ impl OverworldScreen {
 
 ## A mod that overrides behavior
 
-A mod is naturally a `Setup` that wraps another one: it lets the inner setup insert its modules and register its
-listeners, then registers its own. They run first because of their priority, `Priority::Mods`, not because they were
-registered later. The mod's listeners last the whole game, so it gives up their handles with `.forever()`. (A mod
-that could be switched off mid-game would keep them in a module instead, like `StatusModule` in
-[Handles](./events.md#handles).)
+A mod adds hooks to a game during setup. The RPG accepts any number of them, and installs them after its own hooks.
+The mod's hooks run first because of their priority, `Priority::Mods`, not because they were registered later. They
+last the whole game, so `install` returns their handles, and the RPG keeps them with its own. (A mod that could be
+switched off mid-game would need a place of its own to keep its handles, so it could drop them, like `Poison` in
+[Handles](./events.md#handles). That is one of the things [modules](../../modules.md#to-revisit) are for.)
+
+A mod can't wrap the game, as an `IceAndRest<G>: Game` would: the wrapper's `Registry<IceAndRest<G>>` isn't the
+`Registry<G>` that `G::set_up` takes. So the RPG defines what a mod is, and installs them itself. (See [Open
+questions](./open_questions.md).)
 
 <!--
 SPDX-SnippetBegin
@@ -209,35 +247,44 @@ SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
 SPDX-License-Identifier: MIT
 -->
 ```rust,ignore
-pub struct IceAndRest<S>(pub S);
+// In the `rpg` crate:
 
-impl<S: posturn::Setup> posturn::Setup for IceAndRest<S> {
-   type Outcome = S::Outcome;
+/// Something that adds hooks to the RPG, after its own. Boxed, so `Rpg` can hold any number of them.
+pub trait Mod {
+   /// Registers the mod's hooks, and returns their handles, which the RPG keeps for the whole game.
+   fn install(self: Box<Self>, registry: &mut Registry<Rpg>) -> Vec<Handle>;
+}
 
-   fn set_up(self, registry: &mut Registry) -> impl AsyncFnOnce(CtxMut) -> S::Outcome + 'static {
-      let game = self.0.set_up(registry);
+// In the mod's crate:
 
-      // At `Priority::Mods`, so it wraps the game's own listener.
-      registry.on_event(Priority::Mods, async |ctx: &mut CtxMut, ev: PartyMovedEvent, next| {
-         if ctx.borrow::<OverworldModule>().is_on_ice() {
+pub struct IceAndRest;
+
+impl rpg::Mod for IceAndRest {
+   fn install(self: Box<Self>, registry: &mut Registry<Rpg>) -> Vec<Handle> {
+      // At `Priority::Mods`, so it wraps the game's own hook.
+      let on_move = registry.on_phase(Priority::Mods, async |ctx: &mut game::Ctx<Rpg>, phase: MovePhase, next| {
+         if ctx.game().overworld.is_on_ice() {
             // Slide one extra tile, then let the default behavior run.
-            ctx.borrow_mut::<OverworldModule>().try_move(ev.direction);
+            ctx.game_mut().overworld.try_move(phase.direction);
          }
-         next.forward(ctx, ev).await
-      }).forever();
+         next.forward(ctx, phase).await
+      });
 
-      // Auto-rest when the party is exhausted, without ever showing the prompt.
-      registry.on_request(Priority::Mods, async |ctx: &mut CtxMut, req: PartyInputRequest, next| {
-         if ctx.borrow::<OverworldModule>().party_is_exhausted() {
-            return PartyInput::Rest { hours: NonZeroU8::new(8).unwrap() };
-         }
-         next.forward(ctx, req).await
-      }).forever();
+      // Auto-rest when the party is exhausted. Not forwarding skips the body, so the prompt is never shown.
+      let on_choose = registry.on_phase(
+         Priority::Mods,
+         async |ctx: &mut game::Ctx<Rpg>, phase: ChooseActionPhase, next| {
+            if ctx.game().overworld.party_is_exhausted() {
+               return PartyInput::Rest { hours: NonZeroU8::new(8).unwrap() };
+            }
+            next.forward(ctx, phase).await
+         },
+      );
 
-      game
+      vec![on_move, on_choose]
    }
 }
 
-let mut host = Host::new(IceAndRest(rpg::Setup::from_save(&save)));
+let mut host = Host::new(Rpg::from_save(&save).with_mod(IceAndRest));
 ```
 <!-- SPDX-SnippetEnd -->
