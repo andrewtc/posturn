@@ -9,18 +9,25 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 This page is a map of every type in the plan and how they relate. Each type is described in more detail on its own
 page; the diagrams are the big picture.
 
-**Decided:** the types are split across four Rust modules, each with its own color: `posturn::host` (purple),
-`posturn::module` (green), `posturn::event` (blue), and `posturn::request` (orange).
+**Decided:** the types are split across five Rust modules, each with its own color: `posturn::host` (purple),
+`posturn::game` (rose), `posturn::event` (blue), `posturn::request` (orange), and `posturn::phase` (gold). The crate
+root only re-exports. A sixth, `posturn::module`, exists only with the optional `module` feature, and is left out of
+this page: see [Modules](../../modules.md).
 
 - **API at a glance** is a simplified overview of the high-level API structure. It shows only the main **public**
   types that connect the modules, by name. Dotted arrows are dependencies (one type uses, creates, or hands out the
   other); solid arrows mean one type holds or refers to the other.
-- **Each module's section** then has a full class diagram of all of that module's types, public and private, and
-  the relationships between them.
+- **Each module's section** then has a full class diagram of that module's types, public and private, and the
+  relationships between them. For `posturn::event`, `posturn::request`, and `posturn::phase`, the section shows the
+  types a definition is made of; the types that exist only while the game waits on an event or request, or while a
+  phase runs, have their own diagrams, next to the description of [resume handles](./coroutines.md) and of
+  [phase dispatch](./phases.md#dispatch).
 
 **Names** don't repeat their module (per Clippy's `module_name_repetitions`), so types outside their own module's
-diagram are written module-qualified: `event::Handle`, `request::Resume`, `module::Borrow`. Within a module's own
-diagram, the bare name is used.
+diagram are written module-qualified: `game::Ctx`, `host::Ctx`, `event::Resume`, `phase::Next`.
+Within a module's own diagram, the bare name is used. `game::Handle` and `game::AnyDef` appear in the `event`,
+`request`, and `phase` diagrams too, and `game::Game` in the `host` diagram, module-qualified and drawn rose. (`Game`
+and `GameOver` are re-exported from the crate root, so outside the diagrams the plan writes them unqualified.)
 
 **Visibility** follows UML notation: a `-` prefix marks something private. Members already use it; types that are
 private to the crate (never named by users of `posturn`) are also drawn with a `-` before their name, a darker fill,
@@ -35,58 +42,61 @@ flowchart LR
     %% Layout: the order of declarations and edges was tuned by measuring rendered variants for size and edge
     %% crossings. Reordering lines here can change the layout noticeably.
 
-    subgraph module ["posturn::module"]
-        Ctx["Ctx#lt;'a#gt;"]
-        CtxMut["CtxMut"]
-        Registry["Registry"]
+    subgraph host ["posturn::host"]
+        Host["Host#lt;G#gt;"]
+        HostCtx["host::Ctx#lt;'a, G#gt;"]
     end
     subgraph request ["posturn::request"]
-        RequestResume["request::Resume#lt;T#gt;"]
+        RequestResume["request::Resume#lt;R#gt;"]
         Request["Request"]
-        RequestHandle["request::Handle"]
+    end
+    subgraph phase ["posturn::phase"]
+        Phase["Phase"]
+        PhaseNext["phase::Next#lt;P, G#gt;"]
+    end
+    subgraph game ["posturn::game"]
+        Registry["Registry#lt;G#gt;"]
+        GameCtx["game::Ctx#lt;G#gt;"]
+        Game["Game"]
     end
     subgraph event ["posturn::event"]
+        EventResume["event::Resume#lt;E#gt;"]
         Event["Event"]
-        EventHandle["event::Handle"]
-        EventResume["event::Resume"]
-    end
-    subgraph host ["posturn::host"]
-        Host["Host#lt;Outcome#gt;"]
-        Setup["Setup"]
     end
 
+    GameCtx -. "runs" .-> Phase
     Host -- "shares via Rc" --> Registry
-    CtxMut -. "on_event returns" .-> EventHandle
-    Setup -. "set_up edits" .-> Registry
-    Host -- "owns (via game)" --> CtxMut
-    CtxMut -. "submits" .-> Request
-    CtxMut -. "emits" .-> Event
-    Host -. "gives host listeners" .-> EventResume
-    Host -. "gives host listeners" .-> Ctx
-    Host -. "gives host listeners" .-> RequestResume
-    CtxMut -. "on_request returns" .-> RequestHandle
-    %% An invisible link, which only steers the layout:
-    host ~~~ request
+    Host -. "gives listeners" .-> EventResume
+    Host -. "gives callbacks" .-> HostCtx
+    Host -- "owns (via game)" --> GameCtx
+    GameCtx -. "hands hooks" .-> PhaseNext
+    Game -. "set_up edits" .-> Registry
+    GameCtx -. "emits" .-> Event
+    Host -. "gives the handler" .-> RequestResume
+    GameCtx -. "submits" .-> Request
 
     style host fill:none,stroke:#b48cf0,stroke-width:4px,stroke-dasharray:1 9,stroke-linecap:round
-    style module fill:none,stroke:#7fd082,stroke-width:4px,stroke-dasharray:1 9,stroke-linecap:round
+    style game fill:none,stroke:#f08cc0,stroke-width:4px,stroke-dasharray:1 9,stroke-linecap:round
     style event fill:none,stroke:#6cb4f0,stroke-width:4px,stroke-dasharray:1 9,stroke-linecap:round
     style request fill:none,stroke:#f0a060,stroke-width:4px,stroke-dasharray:1 9,stroke-linecap:round
-    style Setup fill:#4b2e6b,stroke:#b48cf0,stroke-width:2px,color:#ffffff
+    style phase fill:none,stroke:#e8c45a,stroke-width:4px,stroke-dasharray:1 9,stroke-linecap:round
     style Host fill:#4b2e6b,stroke:#b48cf0,stroke-width:2px,color:#ffffff
-    style CtxMut fill:#2e5e30,stroke:#7fd082,stroke-width:2px,color:#ffffff
-    style Registry fill:#2e5e30,stroke:#7fd082,stroke-width:2px,color:#ffffff
-    style Ctx fill:#2e5e30,stroke:#7fd082,stroke-width:2px,color:#ffffff
+    style HostCtx fill:#4b2e6b,stroke:#b48cf0,stroke-width:2px,color:#ffffff
+    style Game fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
+    style Registry fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
+    style GameCtx fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
     style Event fill:#1e4f7a,stroke:#6cb4f0,stroke-width:2px,color:#ffffff
-    style EventHandle fill:#1e4f7a,stroke:#6cb4f0,stroke-width:2px,color:#ffffff
     style EventResume fill:#1e4f7a,stroke:#6cb4f0,stroke-width:2px,color:#ffffff
     style Request fill:#7a3e14,stroke:#f0a060,stroke-width:2px,color:#ffffff
-    style RequestHandle fill:#7a3e14,stroke:#f0a060,stroke-width:2px,color:#ffffff
     style RequestResume fill:#7a3e14,stroke:#f0a060,stroke-width:2px,color:#ffffff
+    style Phase fill:#6b5514,stroke:#e8c45a,stroke-width:2px,color:#ffffff
+    style PhaseNext fill:#6b5514,stroke:#e8c45a,stroke-width:2px,color:#ffffff
 ```
 
-`Host` and `Registry` return handles from `on_event` / `on_request` too, just like `CtxMut`; the overview only draws
-`CtxMut`'s arrows.
+The game side (`game::Ctx`) and the host side (`Host`) never register the same kind of thing: hooks belong to the game,
+and listeners and handlers to the host. Each side has its own context, in its own module: the game holds a
+`game::Ctx`, and the host's callbacks receive a `host::Ctx`. Every registration returns the same
+[`game::Handle`](./events.md#handles); the overview leaves it out.
 
 ## `posturn::host`
 
@@ -97,59 +107,62 @@ classDiagram
 
     %% Generics that nest, or contain `()`, are written with HTML entities (`#lt;`, `#gt;`, `#40;`, `#41;`): Mermaid
     %% misreads nested `~T~` generics as Markdown strikethrough, and treats any member containing `()` as a method.
-    %% Layout: the order of declarations and the direction of each arrow were tuned by measuring rendered variants for
-    %% size and edge crossings. Reordering lines or flipping arrows here can change the layout noticeably.
+    %% Layout: the order of declarations and the direction of each arrow (e.g. `A <.. B` instead of `B ..> A`, which
+    %% means the same thing) were tuned by measuring rendered variants for size and edge crossings. Reordering lines
+    %% or flipping arrows here can change the layout noticeably.
 
-    class Suspension["-Suspension"] {
-        <<enum>>
-        Event(event_type, done: event::Slot)
-        Request(request_type, status)
-    }
-
-    class Host~Outcome~ {
-        -registry: Rc~Registry~
-        -game: Option#lt;Pin#lt;Box#lt;dyn Future#lt;Output = Outcome#gt;#gt;#gt;#gt;
-        -poisoned: bool
-        +new(setup: Setup) Host
-        +on_event(priority, callback) event::Handle
-        +on_request(priority, callback) request::Handle
-        +step() Poll~Outcome~
+    class Host~G~ {
+        -registry: Rc#lt;game::Registry#lt;G#gt;#gt;
+        -play: Option#lt;Pin#lt;Box#lt;dyn Future#lt;Output = G::Output#gt;#gt;#gt;#gt;
+        -output: Option#lt;G::Output#gt;
+        +new(game: G) Host
+        +on_event(priority, callback) game::Handle
+        +on_request(callback) game::Handle
+        +step() Poll#lt;#40;#41;#gt;
+        +game() Ref#lt;G#gt;
+        +is_game_over() bool
+        +output() Option#lt;&G::Output#gt;
+        +outcome() Option#lt;&G::Outcome#gt;
         +is_poisoned() bool
     }
 
-    class Setup {
+    class Game["game::Game"] {
         <<trait>>
-        type Outcome
-        +set_up(self, &mut Registry) impl AsyncFnOnce#40;CtxMut#41; -#gt; Self::Outcome
     }
 
-    Setup <.. Host : new() consumes
-    Host ..> Suspension : step() checks
+    class Ctx["Ctx#lt;'a, G#gt;"] {
+        <<Copy>>
+        -0: &'a game::Registry#lt;G#gt;
+        +game() Ref#lt;'a, G#gt;
+    }
+
+    Game <.. Host : new() consumes
+    Host ..> Ctx : gives callbacks
 
     style Host fill:#4b2e6b,stroke:#b48cf0,stroke-width:2px,color:#ffffff
-    style Setup fill:#4b2e6b,stroke:#b48cf0,stroke-width:2px,color:#ffffff
-    style Suspension fill:#2a1a3d,stroke:#b48cf0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+    style Game fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
+    style Ctx fill:#4b2e6b,stroke:#b48cf0,stroke-width:2px,color:#ffffff
 ```
 
-- **`Host<Outcome>`** (UI side). Created from a `Setup`. Holds one `Rc<Registry>` and the game future (pinned and boxed,
-  `None` once finished). The UI registers its listeners on it at any time (each returning a handle), reads modules
-  through it between turns, and calls `step()` to advance the game. Implements `module::Borrow` only: the UI can't
-  write modules. Module borrows take `&self` and `step()` takes `&mut self`, so the UI can't hold a borrow across a
-  step. A panic during `step()` poisons it (`is_poisoned()`), and every later `step()` panics. See
-  [`Host`, contexts, and modules](./host.md), [Handing control to the UI](./ui_handlers.md), and
-  [Driving the game](./driving.md).
-- **`Suspension`** (enum). What the game is currently parked on: an event (its `event::Slot`) or a request (the
-  type-erased status of its `request::Slot`), plus the message's type name for error messages. Stored in the
-  `Registry`; `Host::step()` checks it to decide whether to do nothing, panic, or poll. See
-  [Under the hood](./coroutines.md#current-suspension).
-- **`Setup`** (trait). Implemented by a struct holding everything needed to start one game. `set_up` inserts the
-  game's modules, registers its initial listeners, and returns the game as an async function. `Host::new` takes a
-  `Setup` by value. See [Setting up a game](./games.md).
+- **`Host<G>`** (UI side). Created from a game value `G: Game`, which `new` consumes. Holds one `Rc<Registry<G>>`, the
+  game future (pinned and boxed, `None` once finished), and the game's `G::Output` once it has returned one. `game()`,
+  `is_game_over()`, and `output()` exist for every game; `outcome()` only when `G: GameOver`. The UI registers its event
+  listeners and request handlers on it at any time (each returning a handle), reads the game value through `game()`
+  between steps, and calls `step()` to advance the game. There is no `game_mut()`: the UI can't change the game.
+  `game()` takes `&self` and `step()` takes `&mut self`, so the UI can't hold a borrow across a step. `step()` reads the
+  `Registry`'s status to decide whether to poll; once that is `Poisoned` (`is_poisoned()`), every later `step()` panics.
+  See [`Host` and contexts](./host.md), [Handing control to the UI](./ui_handlers.md), and [Driving the
+  game](./driving.md).
+- **`host::Ctx<'a, G>`** (formerly `Ctx`, then `HostCtx`). A read-only, `Copy` view of the `Registry`, handed to every
+  listener and handler; only `posturn` creates one. `game()` borrows the game value, for as long as `'a`; there is no
+  `game_mut()`. Its lifetime ends with the call it was handed to. Code that only reads takes `&G`, or the part of the
+  game it needs, such as `&Board`. See [`game::Ctx` and `host::Ctx`](./host.md#gamectx-and-hostctxa-g).
+- **`game::Game`** (drawn rose; see below). What `Host::new` consumes.
 
-## `posturn::module`
+## `posturn::game`
 
 ```mermaid
-%%{init: {"class": {"nodeSpacing": 10, "rankSpacing": 20}}}%%
+%%{init: {"class": {"nodeSpacing": 40, "rankSpacing": 50}}}%%
 classDiagram
     direction TB
 
@@ -159,124 +172,132 @@ classDiagram
     %% means the same thing) were tuned by measuring rendered variants for size and edge crossings. Reordering lines
     %% or flipping arrows here can change the layout noticeably.
 
-    class Module {
-        <<trait>>
-        +name() str = type_name
+    class GameOver {
+        <<trait: Game#lt;Output = Infallible#gt;>>
+        type Outcome
     }
 
-    class Borrow {
-        <<sealed trait>>
-        +borrow~M~() Ref~M~
-        +try_borrow~M~() Option~Ref~M~~
-        +module~M: Copy~() M
-        +clone_module~M: Clone~() M
+    class Status["-Status"] {
+        <<enum>>
+        Running
+        PendingEvent
+        PendingRequest
+        Over
+        Poisoned
     }
 
-    class BorrowMut {
-        <<sealed trait>>
-        +borrow_mut~M~() RefMut~M~
-        +try_borrow_mut~M~() Option~RefMut~M~~
-    }
-
-    class Registry {
-        -modules: HashMap#lt;TypeId, Box#lt;RefCell#lt;dyn Module#gt;#gt;#gt;
-        -events: RefCell#lt;HashMap#lt;TypeId, Box#lt;dyn event::AnyDef#gt;#gt;#gt;
-        -requests: RefCell#lt;HashMap#lt;TypeId, Box#lt;dyn request::AnyDef#gt;#gt;#gt;
-        -current: RefCell#lt;Option#lt;Suspension#gt;#gt;
-        +ctx() Ctx
-        +insert(module)
-        +on_event(priority, listener) event::Handle
-        +on_request(priority, listener) request::Handle
-    }
-
-    class Ctx~'a~ {
-        <<Copy>>
-        -0: &'a Registry
-    }
-
-    class CtxMut {
-        -0: Rc~Registry~
-        +ctx() Ctx
+    class Ctx~G~ {
+        -0: Rc#lt;Registry#lt;G#gt;#gt;
         +emit(event)
         +submit(request) R::Response
-        +on_event(priority, listener) event::Handle
-        +on_request(priority, listener) request::Handle
+        +run(phase, body) P::Output
+        +game() Ref#lt;G#gt;
+        +game_mut() RefMut#lt;G#gt;
+        +game_over(outcome) !
+        +on_phase(priority, hook) Handle
     }
 
-    Module "*" --o "1" Registry : keyed by its own type
-    Borrow <|-- BorrowMut : extends
-    Registry ..|> BorrowMut
-    Registry <-- CtxMut : shares via Rc
-    BorrowMut <|.. CtxMut
-    Registry <-- Ctx : borrows
-    Ctx ..|> Borrow : read-only
-
-    style Registry fill:#2e5e30,stroke:#7fd082,stroke-width:2px,color:#ffffff
-    style CtxMut fill:#2e5e30,stroke:#7fd082,stroke-width:2px,color:#ffffff
-    style Module fill:#2e5e30,stroke:#7fd082,stroke-width:2px,color:#ffffff
-    style Borrow fill:#2e5e30,stroke:#7fd082,stroke-width:2px,color:#ffffff
-    style BorrowMut fill:#2e5e30,stroke:#7fd082,stroke-width:2px,color:#ffffff
-    style Ctx fill:#2e5e30,stroke:#7fd082,stroke-width:2px,color:#ffffff
-```
-
-See [Looking up modules](./host.md#looking-up-modules).
-
-- **`Registry`.** Holds all shared state: modules, event and request definitions, and the current suspension, in
-  `HashMap`s keyed by `TypeId`; see [Inside the `Registry`](./host.md#inside-the-registry). Users only see it as
-  `&mut Registry` during `set_up`, where they `insert` modules and register the game's initial listeners with
-  `on_event` / `on_request`. `Host::new` then moves it into an `Rc`, which freezes its modules: no `&mut` access ever
-  again. Implements both module traits.
-- **`CtxMut`** (game side). A non-`Clone` newtype around the other `Rc<Registry>`; only `Host::new` creates one. It is
-  handed to the game's async function by value. Implements both module traits, and registers game listeners at any
-  time with `on_event` / `on_request`. Module borrows and registration take `&self`; everything that can suspend
-  (`emit`, `submit`, and `forward` on an `event::Next` / `request::Next`) takes `&mut self`, so the game can't hold a
-  borrow across a suspension.
-- **`Module`** (trait, extends `Any`). A piece of game state published so that the UI can inspect it, such as
-  `OverworldModule` or `BattleModule`. One instance per type, stored as a `RefCell<dyn Module>` keyed by its own type,
-  and downcast after lookup. Its only method, `name()`, is for diagnostics and defaults to the type name, so
-  `impl Module for MyModule {}` is usually enough. A module is also where the game keeps the handles of listeners that
-  should last the whole game.
-- **`module::Borrow`** (sealed trait). Read access: `borrow`, `try_borrow`, `module`, `clone_module`. Implemented by
-  `Registry`, `CtxMut`, `Ctx`, and `Host`, so all of them look up modules the same way.
-- **`module::BorrowMut`** (sealed trait, extends `module::Borrow`). Write access: `borrow_mut`, `try_borrow_mut`.
-  Implemented by `Registry` and `CtxMut` only.
-- **`Ctx<'a>`.** A read-only, `Copy` view of the modules, obtained with `.ctx()` from a `Registry` or `CtxMut`, and
-  handed to every host listener by the `Host`. Implements `module::Borrow` only. Borrows its source, so it inherits the
-  source's restrictions under the [borrowing rule](./host.md#the-borrowing-rule).
-
-## `posturn::event`
-
-```mermaid
-%%{init: {"class": {"nodeSpacing": 25, "rankSpacing": 20}}}%%
-classDiagram
-    direction TB
-
-    %% Generics that nest, or contain `()`, are written with HTML entities (`#lt;`, `#gt;`, `#40;`, `#41;`): Mermaid
-    %% misreads nested `~T~` generics as Markdown strikethrough, and treats any member containing `()` as a method.
-    %% Layout: the order of declarations and the direction of each arrow (e.g. `A <.. B` instead of `B ..> A`, which
-    %% means the same thing) were tuned by measuring rendered variants for size and edge crossings. Reordering lines
-    %% or flipping arrows here can change the layout noticeably.
-
-    class AnyDef["-AnyDef"] {
-        <<trait: Any>>
-        +event_type() &'static str
-        +downcast_ref~E~() &Def~E~
-        +downcast_mut~E~() &mut Def~E~
-    }
-
-    class Slot["-Slot"] {
-        <<Rc Cell bool>>
-    }
-
-    class Listener["-Listener#lt;E#gt;"] {
-        -priority: E::Priority
-        -callback: RefCell#lt;Option#lt;Callback#lt;E#gt;#gt;#gt;
+    class Registry~G~ {
+        -game: Option#lt;RefCell#lt;G#gt;#gt;
+        -events: RefCell#lt;HashMap#lt;TypeId, Box#lt;dyn AnyDef#gt;#gt;#gt;
+        -requests: RefCell#lt;HashMap#lt;TypeId, Box#lt;dyn AnyDef#gt;#gt;#gt;
+        -phases: RefCell#lt;HashMap#lt;TypeId, Box#lt;dyn AnyDef#gt;#gt;#gt;
+        -status: Rc#lt;RefCell#lt;Status#gt;#gt;
+        -outcome: OnceCell#lt;Box#lt;dyn Any#gt;#gt;
+        +on_phase(priority, hook) Handle
     }
 
     class Handle {
         <<must_use>>
-        -listener: Option#lt;Weak#lt;dyn AnyListener#gt;#gt;
-        +forever()
+        ~0: Rc#lt;dyn Any#gt;
+        drop() unregisters
+    }
+
+    class AnyDef["-AnyDef"] {
+        <<trait: Any>>
+        +message_type() &'static str
+        +downcast_ref~D: AnyDef~() &D
+        +downcast_mut~D: AnyDef~() &mut D
+    }
+
+    class Game {
+        <<trait>>
+        type Output
+        +set_up(&mut self, &mut Registry)
+        +play(Ctx)$ async Output
+    }
+
+    Handle <.. Registry : on_phase returns
+    Ctx ..> Handle : on_phase returns
+    Registry *-- Status : status
+    Ctx --> Registry : shares via Rc
+    AnyDef "*" --* "1" Registry : stores definitions as
+    Registry <.. Game : set_up edits
+    Game <|-- GameOver : extends
+
+    style Game fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
+    style GameOver fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
+    style Registry fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
+    style Ctx fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
+    style Handle fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
+    style AnyDef fill:#3d1830,stroke:#f08cc0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+    style Status fill:#3d1830,stroke:#f08cc0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+```
+
+- **`Game`** (trait, replaces `Setup`; re-exported from the crate root). Implemented by a struct holding everything
+  needed to start one game, which `Host::new` takes by value. `set_up` registers the game's initial hooks, and does
+  nothing by default; then `play`, an `async fn` with no `self`, is the game itself, and returns its `Output`:
+  `Infallible` for a game that never returns. `Host::new` moves the game value into the `Registry` after setup, where it
+  is [borrowed](./games.md#borrowing-the-game) through `game()` and `game_mut()`. See [Defining a game](./games.md).
+- **`GameOver`** (trait, extends `Game<Output = Infallible>`; re-exported from the crate root). Implemented by a game
+  that ends with [`ctx.game_over(outcome)`](./driving.md#ending-the-game) rather than by returning, naming its
+  `Outcome`. Only a game whose `play` never returns can implement it.
+- **`game::Registry<G>`** (formerly `Game`). Holds all of the hosted instance's state: the game value (in a `RefCell` of
+  its own), event, request, and phase definitions in `HashMap`s keyed by `TypeId`, and the game's status and outcome;
+  see [Inside the `Registry`](./host.md#inside-the-registry). Users only see it as `&mut Registry<Self>` during
+  `set_up`, where they register the game's initial hooks with `on_phase`. `Host::new` then moves the game value into it,
+  and it into an `Rc`: no `&mut` access ever again.
+- **`game::Ctx<G>`** (game side, formerly `CtxMut`, then `GameCtx`). A non-`Clone` newtype around the other
+  `Rc<Registry<G>>`; only `Host::new` creates one. It is handed to `play` by value. Borrows the game value with `game()`
+  and `game_mut()`, registers hooks at any time with `on_phase`, runs phases with `run`, and ends the game with
+  [`game_over(outcome)`](./driving.md#ending-the-game), which returns `!` and exists only when `G: GameOver`. Borrowing
+  the game and registering take `&self`; everything that can suspend, directly (`emit`, `submit`)
+  or through hooks (`run`, and `forward` on a `phase::Next`), takes `&mut self`, so the game can't hold a borrow across
+  a suspension.
+- **`game::Handle`** (re-exported by the prelude). Returned by `on_phase`, `Host::on_event`, and `Host::on_request`:
+  every registration. A newtype whose `pub(crate)` field (`~`, UML's package visibility) holds the only strong `Rc` to
+  what it registered, erased to `Rc<dyn Any>`, so dropping the handle frees the hook, listener, or handler and its
+  callback: that is all unregistering takes. `#[must_use]`, and not generic, so one `Vec<Handle>` can hold handles of
+  every kind. See [Handles](./events.md#handles).
+- **`game::AnyDef`** (private trait, `Any` plus `message_type()`). What the `Registry` stores every definition as:
+  `event::Def<E, G>`, `request::Def<R, G>`, and `phase::Def<P, G>` all implement it. `downcast_ref::<D>()` and
+  `downcast_mut::<D>()` (inherent methods on `dyn AnyDef`) take the concrete definition type, such as
+  `event::Def<E, G>`, after which everything is fully typed. See [Storing definitions](./host.md#storing-definitions).
+- **`game::Status`** (private enum). What the game is doing, as far as `Host::step()` is concerned: `Running` (poll it),
+  `PendingEvent` (with the event's type name and the number of `event::Resume`s still alive), `PendingRequest` (with the
+  request's type name), `Over`, or `Poisoned` (every later `step()` panics, with one fixed message). `emit` and
+  `submit` set it, the resume handles change it back, `game_over` (or `step()`, when the game returns) ends it, and
+  `step()` reads it. Not generic: the outcome is kept next to it, in the `Registry`, so that the resume handles don't
+  depend on the game type. See [The game's status](./coroutines.md#the-games-status).
+
+## `posturn::event`
+
+```mermaid
+%%{init: {"class": {"nodeSpacing": 40, "rankSpacing": 35}}}%%
+classDiagram
+    direction TB
+
+    %% Generics that nest, or contain `()` or `[]`, are written with HTML entities (`#lt;`, `#gt;`, `#40;`, `#41;`,
+    %% `#91;`, `#93;`): Mermaid misreads nested `~T~` generics as Markdown strikethrough, and treats any member
+    %% containing `()` as a method.
+    %% Arrows: a filled diamond (`*--` or `--*`, on the owner's side) is ownership through an `Rc`; a hollow one
+    %% (`o--` or `--o`) is a `Weak` reference, which keeps nothing alive.
+    %% Layout: the order of declarations and the direction of each arrow (e.g. `A <.. B` instead of `B ..> A`, which
+    %% means the same thing) were tuned by measuring rendered variants for size and edge crossings. Reordering lines
+    %% or flipping arrows here can change the layout noticeably.
+
+    class Handle["game::Handle"] {
+        <<must_use>>
         drop() unregisters
     }
 
@@ -285,225 +306,232 @@ classDiagram
         type Priority: Ord
     }
 
-    class AnyListener["-AnyListener"] {
-        <<trait>>
-        +clear()
+    class Listener["-Listener#lt;E, G#gt;"] {
+        -priority: E::Priority
+        -callback: Box#lt;Callback#lt;E, G#gt;#gt;
     }
 
-    class Resume {
-        -done: Slot
-        drop() continues
+    class Callback["-Callback#lt;E, G#gt;"] {
+        <<type = dyn Fn>>
+        #40;host::Ctx#lt;'_, G#gt;, &E, Resume#lt;E#gt;#41;
     }
 
-    class Future["-Future"] {
-        <<impl std::future::Future>>
-        type Output = #40;#41;
-        -done: Slot
+    class Def["-Def#lt;E, G#gt;"] {
+        -listeners: Vec#lt;Weak#lt;Listener#lt;E, G#gt;#gt;#gt;
+        -freeze() Box#lt;#91;Weak#lt;Listener#lt;E, G#gt;#gt;#93;#gt;
+        -insert(priority, callback) game::Handle
     }
 
-    class Next~E~ {
-        -chain: Vec#lt;Rc#lt;Listener#lt;E#gt;#gt;#gt;
-        -at: usize
-        +forward(&mut CtxMut, event)
+    class AnyDef["-game::AnyDef"] {
+        <<trait: Any>>
     }
 
-    class Callback["-Callback#lt;E#gt;"] {
-        <<enum>>
-        Game(Rc#lt;dyn Fn#gt;)
-        Host(Rc#lt;RefCell#lt;dyn FnMut#gt;#gt;)
-    }
-
-    class Def["-Def#lt;E#gt;"] {
-        -chain: Vec#lt;Rc#lt;Listener#lt;E#gt;#gt;#gt;
-        -next() Next~E~
-        -insert(priority, callback) Handle
-    }
-
-    Event <.. Def : defines for
-    Listener --> Callback : holds until cleared
-    Slot <-- Future : waits on
-    Listener <-- Next : walks a copy of
-    Future <.. Next : awaits for Host
-    Next <.. Callback : Game receives
-    Next ..> Resume : creates for Host
-    Handle --> AnyListener : clears on drop
-    Resume --> Slot : sets on drop
-    Def "1" *-- "*" Listener : sorted chain
-    AnyListener <|.. Listener
-    Def ..> Handle : insert returns
-    AnyDef <|.. Def
+    Def ..|> AnyDef
+    Listener "*" --o "1" Def : sorted
+    Handle <.. Def : insert returns
+    Callback <-- Listener : holds
+    Def ..> Event : defines for
+    Handle "1" *-- "1" Listener : keeps alive
 
     style Event fill:#1e4f7a,stroke:#6cb4f0,stroke-width:2px,color:#ffffff
-    style Handle fill:#1e4f7a,stroke:#6cb4f0,stroke-width:2px,color:#ffffff
-    style Next fill:#1e4f7a,stroke:#6cb4f0,stroke-width:2px,color:#ffffff
-    style Resume fill:#1e4f7a,stroke:#6cb4f0,stroke-width:2px,color:#ffffff
+    style Handle fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
     style Def fill:#112d46,stroke:#6cb4f0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
-    style AnyDef fill:#112d46,stroke:#6cb4f0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+    style AnyDef fill:#3d1830,stroke:#f08cc0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
     style Listener fill:#112d46,stroke:#6cb4f0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
-    style AnyListener fill:#112d46,stroke:#6cb4f0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
     style Callback fill:#112d46,stroke:#6cb4f0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
-    style Slot fill:#112d46,stroke:#6cb4f0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
-    style Future fill:#112d46,stroke:#6cb4f0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
 ```
 
-Events and requests are processed by separate types throughout. See
-[Events, requests, and listeners](./events.md) and [Under the hood](./coroutines.md).
+How `Resume` holds the game at an event is drawn under [Under the hood](./coroutines.md#events-eventresume). See also
+[Events and requests](./events.md) and [Handing control to the UI](./ui_handlers.md).
+
+**Who keeps what alive.** Each listener is owned by exactly one `Rc`, held by its `Handle`; everything else refers to
+it through a `Weak`. An `event::Resume` keeps nothing alive: it refers to the `Registry`'s status through a `Weak`, and
+counts down the `Registry`'s status when dropped.
 
 - **`Event`** (trait). Declares a type as an event, and names the `Priority` type its listeners are ordered by. Events
-  are broadcast with `ctx.emit(ev).await`, which returns `()`.
-- **`event::Def<E>`** (private). The definition of event `E`: its chain of listeners, sorted by priority (greatest
-  first, newest first among equals). `insert` adds a listener at its sorted place, pruning cleared listeners, and
-  returns its handle; `next` copies the chain into a fresh `Next` for each `emit`. Stored in the `Registry` keyed by
-  `TypeId::of::<E>()`. See [Definitions and dispatch](./events.md#definitions-and-dispatch).
-- **`event::AnyDef`** (private marker trait, `Any` plus `event_type()`). What the `Registry` stores every `Def<E>` as.
-  `ctx.emit` calls `downcast_ref::<E>()`, and registration `downcast_mut::<E>()` (inherent methods on `dyn AnyDef`),
-  after which everything is fully typed.
-- **`event::Listener<E>`** (private). One registered listener: its priority, and its callback in a
-  `RefCell<Option<..>>`, which its handle clears.
-- **`event::Callback<E>`** (private enum). What a listener runs: `Game`, a game listener's `AsyncFn` (registered
-  through `Registry` or `CtxMut`, and boxed so that each call boxes its future), or `Host`, a host listener's `FnMut`
-  (registered through `Host`). Cloning one only clones an `Rc`.
-- **`event::AnyListener`** (private trait). Lets a non-generic `event::Handle` clear a `Listener<E>` without knowing
-  `E`.
-- **`event::Handle`.** Returned by every `on_event` (on `Registry`, `CtxMut`, and `Host`). Holds a `Weak` to its
-  listener; dropping it unregisters the listener and drops its callback, while `forever()` gives it up and leaves the
-  listener registered for as long as the `Registry` exists. `#[must_use]`, and not generic, so one
-  `Vec<event::Handle>` can hold handles for many event types. See [Handles](./events.md#handles).
-- **`event::Next<E>`.** The rest of the chain: a copy of the chain, taken when the event was emitted, and the index of
-  the next listener. `next.forward(ctx, ev)` loops over the copy: it skips cleared listeners, hands over to the next
-  game listener, and waits at each host listener until its `event::Resume` drops. At the end of the chain it simply
-  returns.
-- **`event::Resume`.** What a host listener receives. It has no methods: dropping it lets the event continue down the
-  chain.
-- **`event::Future`** (`Future<Output = ()>`). What `forward` awaits at a host listener; ready once the
-  `event::Resume` is dropped.
-- **`event::Slot`** (`Rc<Cell<bool>>`). Shared by an `event::Resume` and its `event::Future`; set to `true` on drop.
+  are broadcast with `ctx.emit(ev).await`, which returns `()`. The private types here also have a `G`, the game type,
+  because listeners receive a `host::Ctx<'_, G>`; `Event` and `event::Resume` don't.
+- **`event::Def<E, G>`** (private). The definition of event `E`: `Weak` references to its listeners, sorted by priority
+  (greatest first, newest first among equals). `insert` prunes entries whose handles have been dropped, adds the new
+  listener at its sorted place, and returns the handle that owns it; `freeze` copies the list for each `emit`. Stored
+  in the `Registry` keyed by `TypeId::of::<E>()`. See [Definitions](./events.md#definitions).
+- **`game::AnyDef`** (drawn rose). What the `Registry` stores every `Def<E, G>` as. `ctx.emit` calls
+  `downcast_ref::<Def<E, G>>()`, and registration `downcast_mut::<Def<E, G>>()`, after which everything is fully typed.
+  See [`posturn::game`](#posturngame).
+- **`game::Handle`** (drawn rose). Returned by `Host::on_event`; it holds the only strong `Rc` to the listener, so
+  dropping it frees the listener and its callback. See [Handles](./events.md#handles).
+- **`event::Listener<E, G>`** (private). One registered listener: its priority and its callback, stored in place.
+- **`event::Callback<E, G>`** (private type alias). A listener's callback with its closure type erased: `dyn
+  Fn(host::Ctx<'_, G>, &E, Resume<E>)`. `Fn`, not `FnMut`, so it can be called through the listener's shared `Rc`
+  without a `RefCell`; state belongs in the UI's own state, not in the callback.
+- **`event::Resume<E>`.** What each listener receives: a `Weak` to the `Registry`'s status. It has no methods: creating
+  it counts up the `outstanding` of the status `PendingEvent`, and dropping it counts down. The game continues once
+  every listener's `Resume` has been dropped, which sets the status back to `Running`.
 
 ## `posturn::request`
 
 ```mermaid
-%%{init: {"class": {"nodeSpacing": 25, "rankSpacing": 20}}}%%
+%%{init: {"class": {"nodeSpacing": 40, "rankSpacing": 35}}}%%
 classDiagram
     direction TB
 
-    %% Generics that nest, or contain `()`, are written with HTML entities (`#lt;`, `#gt;`, `#40;`, `#41;`): Mermaid
-    %% misreads nested `~T~` generics as Markdown strikethrough, and treats any member containing `()` as a method.
+    %% Generics that nest, or contain `()` or `[]`, are written with HTML entities (`#lt;`, `#gt;`, `#40;`, `#41;`,
+    %% `#91;`, `#93;`): Mermaid misreads nested `~T~` generics as Markdown strikethrough, and treats any member
+    %% containing `()` as a method.
+    %% Arrows: a filled diamond (`*--` or `--*`, on the owner's side) is ownership through an `Rc`; a hollow one
+    %% (`o--` or `--o`) is a `Weak` reference, which keeps nothing alive.
     %% Layout: the order of declarations and the direction of each arrow (e.g. `A <.. B` instead of `B ..> A`, which
     %% means the same thing) were tuned by measuring rendered variants for size and edge crossings. Reordering lines
     %% or flipping arrows here can change the layout noticeably.
 
-    class AnyDef["-AnyDef"] {
-        <<trait: Any>>
-        +request_type() &'static str
-        +downcast_ref~R~() &Def~R~
-        +downcast_mut~R~() &mut Def~R~
-    }
-
-    class Slot["-Slot#lt;T#gt;"] {
-        <<Rc RefCell State>>
-        Waiting
-        Filled(T)
-        Passed
-        Taken
-        Abandoned
-    }
-
-    class Listener["-Listener#lt;R#gt;"] {
-        -priority: R::Priority
-        -callback: RefCell#lt;Option#lt;Callback#lt;R#gt;#gt;#gt;
-    }
-
-    class Handle {
-        <<must_use>>
-        -listener: Option#lt;Weak#lt;dyn AnyListener#gt;#gt;
-        +forever()
-        drop() unregisters
+    class Handler["-Handler#lt;R, G#gt;"] {
+        -callback: Box#lt;Callback#lt;R, G#gt;#gt;
     }
 
     class Request {
         <<trait>>
         type Response
+    }
+
+    class Handle["game::Handle"] {
+        <<must_use>>
+        drop() unregisters
+    }
+
+    class Callback["-Callback#lt;R, G#gt;"] {
+        <<type = dyn Fn>>
+        #40;host::Ctx#lt;'_, G#gt;, &R, Resume#lt;R#gt;#41;
+    }
+
+    class Def["-Def#lt;R, G#gt;"] {
+        -handler: Weak#lt;Handler#lt;R, G#gt;#gt;
+        -insert(callback) game::Handle
+    }
+
+    class AnyDef["-game::AnyDef"] {
+        <<trait: Any>>
+    }
+
+    AnyDef <|.. Def
+    Def "1" o-- "0..1" Handler : the one
+    Def ..> Handle : insert returns
+    Handler --> Callback : holds
+    Request <.. Def : defines for
+    Handler "1" --* "1" Handle : keeps alive
+
+    style Request fill:#7a3e14,stroke:#f0a060,stroke-width:2px,color:#ffffff
+    style Handle fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
+    style Def fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+    style AnyDef fill:#3d1830,stroke:#f08cc0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+    style Handler fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+    style Callback fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+```
+
+How a request holds the game until it is answered is drawn under [Under the
+hood](./coroutines.md#requests-requestresume).
+
+- **`Request`** (trait). Implemented by each request type. Its associated `Response` is what
+  `ctx.submit(req).await` resolves to. It has no `Priority`, since a request has only one handler. As for events, the
+  private types here also have a `G`.
+- **`request::Def<R, G>`** (private). The definition of request `R`: a `Weak` reference to its one handler, dead if
+  there is none. `insert` panics if the handler is still alive, and otherwise stores the new one and returns the handle
+  that owns it.
+- **`request::Callback<R, G>`** (private). Like its `event` counterpart. `request::Def<R, G>` also implements
+  `game::AnyDef`.
+- **`request::Handler<R, G>`** (private). The registered handler: its callback, stored in place.
+- **`game::Handle`.** Returned by `Host::on_request`. Dropping it frees the way for another handler.
+- **`request::Resume<R>`.** What the handler receives: a `Weak` to the `Registry`'s status, and a typed slot for the
+  response, shared with `submit`. It must be used: `with(value)` answers the request, filling the slot and setting the
+  status back to `Running`. Dropping it unused abandons the request: it sets the status to `Poisoned`, and the next
+  `step()` panics. If the `Host` is already gone, `with` returns `Err(value)` instead.
+
+## `posturn::phase`
+
+```mermaid
+%%{init: {"class": {"nodeSpacing": 40, "rankSpacing": 35}}}%%
+classDiagram
+    direction TB
+
+    %% Generics that nest, or contain `()` or `[]`, are written with HTML entities (`#lt;`, `#gt;`, `#40;`, `#41;`,
+    %% `#91;`, `#93;`): Mermaid misreads nested `~T~` generics as Markdown strikethrough, and treats any member
+    %% containing `()` as a method.
+    %% Arrows: a filled diamond (`*--` or `--*`, on the owner's side) is ownership; a hollow one (`o--` or `--o`) is a
+    %% `Weak` reference, which keeps nothing alive.
+    %% Layout: the order of declarations and the direction of each arrow (e.g. `A <.. B` instead of `B ..> A`, which
+    %% means the same thing) were tuned by measuring rendered variants for size and edge crossings. Reordering lines
+    %% or flipping arrows here can change the layout noticeably.
+
+    class AnyDef["-game::AnyDef"] {
+        <<trait: Any>>
+    }
+
+    class Handle["game::Handle"] {
+        <<must_use>>
+        drop() unregisters
+    }
+
+    class Callback["-Callback#lt;P, G#gt;"] {
+        <<trait, impl for every AsyncFn>>
+        +call(&mut game::Ctx#lt;G#gt;, phase, Next#lt;P, G#gt;) LocalBoxFuture
+    }
+
+    class Def["-Def#lt;P, G#gt;"] {
+        -hooks: Vec#lt;Weak#lt;Hook#lt;P, G#gt;#gt;#gt;
+        -freeze() Box#lt;#91;Weak#lt;Hook#lt;P, G#gt;#gt;#93;#gt;
+        -insert(priority, callback) game::Handle
+    }
+
+    class Hook["-Hook#lt;P, G#gt;"] {
+        -priority: P::Priority
+        -callback: Box#lt;dyn Callback#lt;P, G#gt;#gt;
+    }
+
+    class Phase {
+        <<trait>>
+        type Output
         type Priority: Ord
     }
 
-    class AnyListener["-AnyListener"] {
-        <<trait>>
-        +clear()
-    }
-
-    class Resume~T~ {
-        -slot: Slot~T~
-        -registry: Weak~Registry~
-        +with(value: T) Result#lt;#40;#41;, T#gt;
-        +resume()
-        drop() abandons
-    }
-
-    class Future["-Future#lt;T#gt;"] {
-        <<impl std::future::Future>>
-        type Output = Option~T~
-        -slot: Slot~T~
-    }
-
-    class Next~R~ {
-        -chain: Vec#lt;Rc#lt;Listener#lt;R#gt;#gt;#gt;
-        -at: usize
-        +forward(&mut CtxMut, request) R::Response
-    }
-
-    class Callback["-Callback#lt;R#gt;"] {
-        <<enum>>
-        Game(Rc#lt;dyn Fn#gt;)
-        Host(Rc#lt;RefCell#lt;dyn FnMut#gt;#gt;)
-    }
-
-    class Def["-Def#lt;R#gt;"] {
-        -chain: Vec#lt;Rc#lt;Listener#lt;R#gt;#gt;#gt;
-        -next() Next~R~
-        -insert(priority, callback) Handle
-    }
-
-    Request <.. Def : defines for
-    Listener --> Callback : holds until cleared
-    Slot <-- Future : takes the outcome from
-    Listener <-- Next : walks a copy of
-    Future <.. Next : awaits for Host
-    Next <.. Callback : Game receives
-    Next ..> Resume : creates for Host
-    Handle --> AnyListener : clears on drop
-    Resume --> Slot : fills, passes, or abandons
-    Def "1" *-- "*" Listener : sorted chain
-    AnyListener <|.. Listener
-    Def ..> Handle : insert returns
+    Def "1" o-- "*" Hook : sorted
     AnyDef <|.. Def
+    Def ..> Phase : defines for
+    Handle "1" *-- "1" Hook : keeps alive
+    Def ..> Handle : insert returns
+    Hook --> Callback : holds
 
-    style Request fill:#7a3e14,stroke:#f0a060,stroke-width:2px,color:#ffffff
-    style Handle fill:#7a3e14,stroke:#f0a060,stroke-width:2px,color:#ffffff
-    style Next fill:#7a3e14,stroke:#f0a060,stroke-width:2px,color:#ffffff
-    style Resume fill:#7a3e14,stroke:#f0a060,stroke-width:2px,color:#ffffff
-    style Def fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
-    style AnyDef fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
-    style Listener fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
-    style AnyListener fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
-    style Callback fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
-    style Slot fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
-    style Future fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+    style Phase fill:#6b5514,stroke:#e8c45a,stroke-width:2px,color:#ffffff
+    style Handle fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
+    style Def fill:#3a2e0b,stroke:#e8c45a,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+    style AnyDef fill:#3d1830,stroke:#f08cc0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+    style Hook fill:#3a2e0b,stroke:#e8c45a,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+    style Callback fill:#3a2e0b,stroke:#e8c45a,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
 ```
 
-- **`Request`** (trait). Implemented by each request type. Its associated `Response` is what
-  `ctx.submit(req).await` resolves to, and its `Priority` orders its listeners.
-- **`request::Def<R>`**, **`request::AnyDef`**, **`request::Listener<R>`**, **`request::AnyListener`** (private). Like
-  their `event` counterparts.
-- **`request::Callback<R>`** (private enum). Like `event::Callback`, except that a `Game` callback returns
-  `R::Response`, and a `Host` callback receives a `request::Resume<R::Response>`.
-- **`request::Handle`.** Returned by every `on_request`; like `event::Handle`.
-- **`request::Next<R>`.** Like `event::Next`, but `next.forward(ctx, req)` returns `R::Response`: a game listener's
-  return value, or the answer a host listener gave with `with`. When a host listener passes the request on with
-  `resume()`, the loop carries on. Reaching the end of the chain panics.
-- **`request::Resume<T>`** (`T = R::Response`). What a host listener receives. It must be used: `with(value)` answers
-  the request, and `resume()` passes it on to the listeners below. Dropping it unused abandons the request, and the
-  next `step()` panics. If the `Host` is already gone, `with` returns `Err(value)` instead.
-- **`request::Future<T>`** (`Future<Output = Option<T>>`). What `forward` awaits at a host listener; takes the outcome
-  out of the slot once the `request::Resume` has been used: `Some(value)` for `with`, `None` for `resume()`.
-- **`request::Slot<T>`** (`Rc<RefCell<request::State<T>>>`). Shared by a `request::Resume` and its `request::Future`:
-  `Waiting`, `Filled(T)`, `Passed`, `Taken`, or `Abandoned`.
+How `Chain`, `Next`, and `Body` carry a phase down its hooks is drawn under [Dispatch](./phases.md#dispatch). See also
+[Phases and hooks](./phases.md).
+
+**Who keeps what alive.** Each hook is owned by exactly one `Rc`, held by its `Handle`; everything else refers to it
+through a `Weak`. Each run of a phase has exactly one `Chain`, owned by the `Next` that carries it from hook to hook.
+Nothing is shared, so there is no `Rc` around it.
+
+- **`Phase`** (trait). Declares a type as a phase: its `Output` is what `ctx.run(phase, body).await` resolves to, and
+  its `Priority` orders its hooks. Every other type here also has a `G`, the game type, because hooks receive a
+  `game::Ctx<G>`.
+- **`phase::Def<P, G>`** (private). The definition of phase `P`: `Weak` references to its hooks, sorted by priority
+  (greatest first, newest first among equals). `insert` prunes, inserts, and returns the handle; `freeze` copies the
+  list for each `run`. Stored in the `Registry` keyed by `TypeId::of::<P>()`. See [Definitions and
+  dispatch](./phases.md#definitions-and-dispatch).
+- **`game::AnyDef`**, **`game::Handle`.** As for events: `Def<P, G>` implements `game::AnyDef`, and every `on_phase`
+  (on `Registry` and `game::Ctx`) returns a `game::Handle`.
+- **`phase::Hook<P, G>`** (private). One registered hook: its priority and its callback, stored in place.
+- **`phase::Callback<P, G>`** (private trait). A hook with its closure type erased, so its type depends only on `P`.
+  Implemented for every `AsyncFn(&mut game::Ctx<G>, P, Next<P, G>) -> P::Output`; `call` boxes the future, which borrows
+  the callback for as long as it runs. A trait rather than a `dyn Fn` alias, because only a trait method can name that
+  borrow's lifetime.
+- **`phase::Body<P, G>`** (private trait). A phase's body with its closure type erased. Implemented for every
+  `AsyncFnOnce(&mut game::Ctx<G>, P) -> P::Output + 'static`; `call` consumes the box.
+- **`phase::Chain<P, G>`** (private). The state of one run: a frozen copy of the `Def`'s `Weak`s, taken when the phase
+  was run; the index of the next hook to try; and the body.
+- **`phase::Next<P, G>`.** What a hook receives: it owns the `Chain`. `next.forward(ctx, phase)` walks on from the
+  chain's index: it skips hooks that can no longer be upgraded (their handles were dropped), hands over to the next live
+  hook, and calls the body when none are left. It never yields to the host by itself.
