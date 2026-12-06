@@ -29,12 +29,12 @@ SPDX-License-Identifier: MIT
 let mut host = Host::new(Rpg::from_save(&save)); // Host<Rpg>
 
 // Events: any number of listeners, each with a priority. The callback gets the event by reference, and an
-// `event::Resume<E>`.
-let walk = host.on_event((), |ctx: host::Ctx<'_, Rpg>, ev: &PartyMovedEvent, resume: event::Resume<_>| {
+// `event::Resume<E, G>`.
+let walk = host.on_event((), |ctx: host::Ctx<'_, Rpg>, ev: &PartyMovedEvent, resume: event::Resume<_, _>| {
    ui.borrow_mut().start_walk_animation(ev.direction, resume); // Continues when the animation drops it.
 });
 
-// Requests: one handler, with no priority. The callback gets the request by reference, and a `request::Resume<R>`.
+// Requests: one handler, with no priority. The callback gets the request by reference, and a `request::Resume<R, G>`.
 let prompt = host.on_request(|ctx: host::Ctx<'_, Rpg>, req: &PartyInputRequest, resume| {
    ui.borrow_mut().prompt_party_action(resume); // Later: let _ = resume.with(PartyInput::Rest { hours });
 });
@@ -42,9 +42,9 @@ let prompt = host.on_request(|ctx: host::Ctx<'_, Rpg>, req: &PartyInputRequest, 
 <!-- SPDX-SnippetEnd -->
 
 - `on_event<E: Event>(&self, priority: E::Priority, F) -> Handle`, where the callback is
-  `F: Fn(host::Ctx<'_, G>, &E, event::Resume<E>) + 'static`.
-- `on_request<R: Request>(&self, F) -> Handle`, where the callback is `F: Fn(host::Ctx<'_, G>, &R, request::Resume<R>) +
-  'static`. **It panics if `R` already has a handler** whose handle is still alive.
+  `F: Fn(host::Ctx<'_, G>, &E, event::Resume<E, G>) + 'static`.
+- `on_request<R: Request>(&self, F) -> Handle`, where the callback is `F: Fn(host::Ctx<'_, G>, &R, request::Resume<R,
+  G>) + 'static`. **It panics if `R` already has a handler** whose handle is still alive.
 
 The game can't register either: `Registry` and `game::Ctx` have no `on_event` or `on_request`. To change what happens
 around an event or request from inside the game, the game puts the code that sends it in a [phase](./phases.md), and
@@ -80,16 +80,16 @@ separately, each with its own resume handle and status; see [Under the hood](./c
   A listener that doesn't need to pause the game simply drops it in its callback.
 - Dropping an `event::Resume` can never be an error, since there is no response to forget.
 
-### `request::Resume<R>`
+### `request::Resume<R, G>`
 
 - **`resume.with(value) -> Result<(), R::Response>` answers the request,** with the type the game's
   `ctx.submit(..).await` resolves to, and lets the game continue with it. It consumes the resume handle, so a request
   is answered at most once. If the `Host` has since been dropped (e.g. after "New Game"), it returns `Err(value)`
   instead; see [Handles that outlive their `Host`](./coroutines.md#handles-that-outlive-their-host).
-- **Dropping a `request::Resume<R>` without answering is an error.** The drop abandons the request and poisons the game;
-  the next `step()` panics with the [poisoned-game message](./coroutines.md#the-games-status). (`Drop` itself does not
-  panic, because panicking during an unwind aborts the process.) Once the `Host` is gone there is no next `step()`, so
-  dropping a leftover `request::Resume` is harmless.
+- **Dropping a `request::Resume<R, G>` without answering is an error.** The drop abandons the request and poisons the
+  game; the next `step()` panics with the [poisoned-game message](./coroutines.md#the-games-status). (`Drop` itself does
+  not panic, because panicking during an unwind aborts the process.) Once the `Host` is gone there is no next `step()`,
+  so dropping a leftover `request::Resume` is harmless.
 
 There is no way to pass a request on: with only one handler, there is nobody to pass it to.
 
@@ -194,7 +194,7 @@ all, never yields to the host.
 
 `emit` and `submit` look up the message's [definition](./events.md#definitions), set the `Registry`'s
 [status](./coroutines.md#the-games-status) to say what the game is waiting on, call the callbacks, and then wait for
-the resume handles to set it back to `Running`:
+the resume handles to set it back to `InProgress`:
 
 <!--
 SPDX-SnippetBegin
@@ -206,13 +206,13 @@ impl<G: Game> game::Ctx<G> {
    pub async fn emit<E: Event>(&mut self, event: E) {
       // Freeze a copy of the listeners, so that the `events` map isn't borrowed while they run.
       let Some(listeners) = self.registry().events.borrow().get(&TypeId::of::<E>())
-         .map(|def| def.downcast_ref::<event::Def<E, G>>().freeze()) else { return };
+         .map(|def| def.downcast_ref::<event::Def<E, G>>().unwrap().freeze()) else { return };
 
-      *self.registry().status.borrow_mut() = Status::PendingEvent { event_type: type_name::<E>(), outstanding: 0 };
+      *self.registry().status.borrow_mut() = Status::Paused { event_type: type_name::<E>(), outstanding: 0 };
 
       // `emit` holds a `Resume` of its own while it calls the listeners, so that a listener dropping its `Resume`
       // straight away can't bring the count to zero before the next listener gets one.
-      let own = event::Resume::<E>::new(&self.registry().status);
+      let own = event::Resume::<E, G>::new(&self.registry().status);
 
       // Call every listener, each with its own `Resume`. One whose handle was dropped in the meantime (by an earlier
       // listener, say) no longer upgrades, and is skipped.
@@ -220,23 +220,23 @@ impl<G: Game> game::Ctx<G> {
          // One more outstanding:
          (listener.callback)(self.host_ctx(), &event, event::Resume::new(&self.registry().status));
       }
-      drop(own); // If every listener has already dropped its `Resume`, the status is `Running` again.
+      drop(own); // If every listener has already dropped its `Resume`, the status is `InProgress` again.
 
       // Wait until it is; if it already is, this doesn't yield at all.
       poll_fn(|_| match *self.registry().status.borrow() {
-         Status::Running => Poll::Ready(()),
+         Status::InProgress => Poll::Ready(()),
          _ => Poll::Pending,
       }).await
    }
 
    pub async fn submit<R: Request>(&mut self, request: R) -> R::Response {
       let handler = self.registry().requests.borrow().get(&TypeId::of::<R>())
-         .and_then(|def| def.downcast_ref::<request::Def<R, G>>().handler.upgrade());
+         .and_then(|def| def.downcast_ref::<request::Def<R, G>>().unwrap().handler.upgrade());
       let Some(handler) = handler else {
          panic!("no handler is registered for request `{}`", type_name::<R>());
       };
 
-      *self.registry().status.borrow_mut() = Status::PendingRequest { request_type: type_name::<R>() };
+      *self.registry().status.borrow_mut() = Status::Waiting { request_type: type_name::<R>() };
       let response = Rc::new(Cell::new(None));
       (handler.callback)(self.host_ctx(), &request, request::Resume::new(&self.registry().status, &response));
       drop(handler); // The handler may be unregistered while the game waits.

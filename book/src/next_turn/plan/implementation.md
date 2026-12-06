@@ -17,27 +17,25 @@ done: see [Modules](../../modules.md).
 **Naming** follows Clippy's `module_name_repetitions`: a type doesn't repeat its module's name, and is written
 module-qualified wherever it is used outside its module (`event::Resume`, not `EventResume`; `phase::Next`, not
 `NextPhase`). The exceptions are each module's namesake, `event::Event`, `request::Request`, `phase::Phase`,
-`host::Host`, and `game::Game`, which are re-exported from the crate root and the prelude, along with
-`game::GameOver`, which reads as "game over" rather than as `game::Over`. The crate enables the lint, with an
-`#[expect]` on `GameOver` (the namesakes don't trigger it).
+`host::Host`, and `game::Game`, which are re-exported from the crate root and the prelude. The crate enables the
+lint (the namesakes don't trigger it).
 
-1. **Remove `genawaiter`.** Drop the dependency, the `pub use genawaiter`, `Play`, `Context`, and `Host`'s `Outcome`
-   parameter (it becomes `Host<G: Game>`). Bump the version to `0.4.0` and `rust-version` to `1.86`.
+1. **Remove `genawaiter`.** Drop the dependency, the `pub use genawaiter`, `Play`, and `Context`. Bump the version to
+   `0.4.0` and `rust-version` to `1.85`.
 2. **`posturn::game`, part 1** (`game.rs`): `Handle`, `pub struct Handle(pub(crate) Rc<dyn Any>)`, `#[must_use]`, with
-   no `Drop` impl; the private `AnyDef` trait (`Any` plus `message_type()`), with inherent `downcast_ref::<D>()` /
-   `downcast_mut::<D>()` on `dyn AnyDef`; and **the three message traits:** `event::Event` (with its `Priority`),
+   no `Drop` impl; and **the three message traits:** `event::Event` (with its `Priority`),
    `request::Request` (with its `Response`, and no `Priority`), and `phase::Phase` (with its `Output` and `Priority`),
    each in its own file.
-3. **`posturn::game`, part 2** (`game.rs` and `game/registry.rs`): the `Game` trait (`type Output`, `set_up` with an
+3. **`posturn::game`, part 2** (`game.rs` and `game/registry.rs`): the `Game` trait (`type Outcome`, `set_up` with an
    empty default body, and `async fn play(ctx)`, with `#[expect(async_fn_in_trait)]`), which replaces `Setup`
-   (`host/setup.rs` goes away), and `GameOver: Game<Output = Infallible>` (`type Outcome`). Then `Registry<G: Game>`,
-   moved out of `posturn::module`, with the fields from [Inside the `Registry`](./host.md#inside-the-registry): the game
-   value, in `game: Option<RefCell<G>>` (`None` only while `set_up` runs); three `HashMap`s keyed by `TypeId`
-   (`events`, `requests`, and `phases`, each in a `RefCell`) holding `Box<dyn AnyDef>`; the private `Status` enum
-   (`Running`, `PendingEvent`, `PendingRequest`, `Over`, `Poisoned`), in `status: Rc<RefCell<Status>>`; and
-   `outcome: OnceCell<Box<dyn Any>>`. Plus `on_phase` (`&self`, returning a handle).
+   (`host/setup.rs` goes away). `Host`'s `Outcome` parameter becomes `Host<G: Game>`, and `Host::new` takes the game
+   value in place of a `Setup`. Then `Registry<G: Game>`, moved out of `posturn::module`, with the fields from [Inside
+   the `Registry`](./host.md#inside-the-registry): the game value, in `game: Option<RefCell<G>>` (`None` only while
+   `set_up` runs); three `HashMap`s keyed by `TypeId` (`events`, `requests`, and `phases`, each in a `RefCell`) holding
+   `Box<dyn Any>`; and the private `Status<G>` enum (`NotStarted`, `InProgress`, `Paused`, `Waiting`, `Over` with the
+   game's `G::Outcome`, `Poisoned`), in `status: Rc<RefCell<Status<G>>>`. Plus `on_phase` (`&self`, returning a handle).
 4. **`posturn::game`, part 3** (`game/ctx.rs`): `game::Ctx<G: Game>`, the `Rc<Registry<G>>` newtype that replaces
-   `module::CtxMut`, with `emit`, `submit`, `run`, `game_over` (returning `!`, only when `G: GameOver`), `on_phase`,
+   `module::CtxMut`, with `emit`, `submit`, `run`, `game_over` (taking a `G::Outcome`, returning `!`), `on_phase`,
    `game()` and `game_mut()` (borrowing the `Registry`'s game cell), and a `pub(crate)` `host_ctx()` for callbacks. Not
    `Clone`; constructible only inside the crate.
 5. **`posturn::host`, part 1** (`host/ctx.rs`): the read-only `host::Ctx<'a, G>` view, a `&'a Registry<G>` that
@@ -46,7 +44,7 @@ module-qualified wherever it is used outside its module (`event::Resume`, not `E
 6. **Gate `posturn::module`.** With the `Registry` and both contexts moved out, `posturn::module` holds only `Module`
    and the borrow traits. Add the `module` feature, not in `default`, and put `mod module`, and everything else that
    refers to it (its tests, `Host::borrow`, the prelude's imports), behind `#[cfg(feature = "module")]`. Until modules
-   come back, CI builds and tests the crate without the feature.
+   are implemented, CI builds and tests the crate without the feature.
 7. **`posturn::phase`, part 2:**
    - the private `phase::Callback<P, G>` trait, implemented for every `AsyncFn(&mut game::Ctx<G>, P, Next<P, G>) ->
      P::Output`;
@@ -54,26 +52,26 @@ module-qualified wherever it is used outside its module (`event::Resume`, not `E
      'static`;
    - `phase::Hook<P, G>` (a priority, and the callback in place);
    - `phase::Def<P, G>` (a sorted `Vec` of `Weak`s to hooks, with `insert`, which prunes dead entries and returns a
-     `Handle` owning the hook's only strong `Rc`, and `freeze`), implementing `game::AnyDef`;
+     `Handle` owning the hook's only strong `Rc`, and `freeze`);
    - the private `phase::Chain<P, G>` (a frozen boxed slice of `Weak`s, the index of the next hook, and the body), owned
      by `phase::Next<P, G>`, whose `forward(self, &mut game::Ctx<G>, P) -> P::Output` skips hooks whose `Weak` no longer
      upgrades, hands over to the next live hook, and calls the body at the end;
    - `game::Ctx::run`, which freezes the definition's list (or an empty one), and calls `forward`.
 8. **`posturn::event` and `posturn::request`, part 2:** for events,
-   - the private `event::Callback<E, G>` alias, `dyn Fn(host::Ctx<'_, G>, &E, Resume<E>)`;
+   - the private `event::Callback<E, G>` alias, `dyn Fn(host::Ctx<'_, G>, &E, Resume<E, G>)`;
    - `event::Listener<E, G>` (a priority, and the callback in place) and `event::Def<E, G>` (sorted, with
-     `insert` and `freeze`), like their `phase` counterparts, the `Def` implementing `game::AnyDef`;
-   - `event::Resume<E>` (a `Weak` to the status; counts the status's `outstanding` up when created, and down when
-     dropped, setting `Running` at zero);
-   - `game::Ctx::emit`, which sets `PendingEvent`, calls every live listener with its own `Resume` (holding one of
+     `insert` and `freeze`), like their `phase` counterparts;
+   - `event::Resume<E, G>` (a `Weak` to the status; counts the status's `outstanding` up when created, and down when
+     dropped, setting `InProgress` at zero);
+   - `game::Ctx::emit`, which sets `Paused`, calls every live listener with its own `Resume` (holding one of
      its own meanwhile), and waits only if some are still alive.
 
    For requests,
    - the private `request::Callback<R, G>` alias, `request::Handler<R, G>`, and `request::Def<R, G>` (one
-     `Weak` handler, with an `insert` that panics while the current handler is alive, implementing `game::AnyDef`);
-   - `request::Resume<R>` (a `Weak` to the status and a shared `Rc<Cell<Option<R::Response>>>` slot; `with` fills the
-     slot and sets `Running`, and dropping it unused sets `Poisoned`);
-   - `game::Ctx::submit`, which panics if there is no live handler, and otherwise sets `PendingRequest`, calls the
+     `Weak` handler, with an `insert` that panics while the current handler is alive);
+   - `request::Resume<R, G>` (a `Weak` to the status and a shared `Rc<Cell<Option<R::Response>>>` slot; `with` fills
+     the slot and sets `InProgress`, and dropping it unused sets `Poisoned`);
+   - `game::Ctx::submit`, which panics if there is no live handler, and otherwise sets `Waiting`, calls the
      handler, and waits for the slot to be filled.
 9. **`posturn::host`, part 2** (`host.rs`): `Host<G: Game>` with:
    - `new(game: G)`: runs `set_up` on a fresh `Registry`, moves the game value into it and it into an `Rc`, creates
@@ -81,11 +79,11 @@ module-qualified wherever it is used outside its module (`event::Resume`, not `E
    - `game()`, borrowing the `Registry`'s game cell (there is no `game_mut()`);
    - `on_event` and `on_request` (`&self`): box callbacks, insert them into their definitions (creating the
      definition if needed), and return handles;
-   - `step` (returning `Poll<()>`), which reads the `Registry`'s status, with the waiting/poisoned/foreign-`Pending`
-     rules from [Driving the game](./driving.md), keeping the game's `Output` if it returns one, and returning
-     `Poll::Ready(())` in the step the game ends;
-   - `is_game_over()` and `output()`, for every game, and `outcome()`, which downcasts the stored outcome, only when
-     `G: GameOver`;
+   - `step` (returning `Poll<()>`), which reads the `Registry`'s status, with the not-started/waiting/poisoned/
+     foreign-`Pending` rules from [Driving the game](./driving.md), setting `Over` with the outcome if
+     the game returns, and returning `Poll::Ready(())` in the step the game ends;
+   - `is_game_over()`; `borrow_outcome()`, which borrows from `Over` with `Ref::filter_map`; and `outcome()`, which
+     copies it out, only when `G::Outcome: Copy`;
    - poisoning: a drop guard in `step` that sets the status to `Poisoned` during an unwind, and `is_poisoned()`.
 10. **`posturn::prelude`:** re-exports the types a game or UI typically names.
 11. **Tests:**
@@ -118,20 +116,21 @@ module-qualified wherever it is used outside its module (`event::Resume`, not `E
      dropped), foreign `Pending`, `step()` after the game is over.
    - `ctx.game_over(outcome).await` from the game function, from a phase body, and from a hook: `step()` returns
      `Poll::Ready(())` that same step, nothing after it runs, `is_game_over()` is `true`, `outcome()` returns the
-     outcome, `output()` is `None`, and the game value can still be read.
+     outcome, and the game value can still be read.
    - The game value: what `set_up` leaves in it is there for `play`; `ctx.game_mut()` changes are seen by
      `host.game()` and by `ctx.game()` in a listener or handler; it is still readable after the game ends; two
      overlapping borrows of it, one of them mutable, panic.
    - A game that leaves out `set_up` gets the default, which registers nothing.
    - A game whose `play` returns: `step()` returns `Poll::Ready(())` in the step it returns, `is_game_over()`
-     is `true`, `output()` returns the value, and the game value can still be read.
-   - A game that never ends (`type Output = Infallible;`, no `GameOver`): `is_game_over()` stays `false`, and
-     `compile_fail` doctests show that its `ctx.game_over(..)` and `host.outcome()` don't exist.
-   - A `compile_fail` doctest shows that `GameOver` can't be implemented for a game whose `Output` isn't `Infallible`.
+     is `true`, `outcome()` returns the value, and the game value can still be read.
+   - A game that both returns and calls `game_over` reports either outcome through `outcome()`.
+   - `borrow_outcome()` works for an `Outcome` that isn't `Copy`, and a `compile_fail` doctest shows that `outcome()`
+     doesn't exist for one.
+   - A game that never ends (`type Outcome = Infallible;`): `is_game_over()` stays `false`, and `borrow_outcome()` stays
+     `None`.
+   - `step()` on a new `Host` moves the status from `NotStarted` to `InProgress` before polling.
    - An event whose first listener drops its `Resume` inside the callback still waits for a second listener that
      keeps its own.
-   - `downcast_ref::<D>()` / `downcast_mut::<D>()` on `dyn game::AnyDef` return the `Def` it holds, and panic for any
-     other `D` (for example an `event::Def<E, G>` asked for as a `phase::Def<P, G>`).
    - A panicking hook, listener, or handler poisons the `Host`: `is_poisoned()` becomes `true`, the next `step()`
      panics with the poisoned-game message, and the game value can still be read.
    - After the `Host` is dropped, `request::Resume::with` returns `Err(value)`, and dropping a leftover
@@ -142,8 +141,8 @@ module-qualified wherever it is used outside its module (`event::Resume`, not `E
      rule](./host.md#the-borrowing-rule) (holding `ctx.game_mut()` across an `.await`, `host.game()` across `step()`,
      and `ctx.game()` in an `if let` scrutinee around an `.await`), for cloning `game::Ctx`, for capturing `Registry`
      in the game, for calling `game_mut` on a `host::Ctx` or a `Host`, and for an `AsyncFnMut` hook.
-12. **Port `examples/tui`** (`TicTacToe`) and `RoShamBo` to the new API, each implementing `Game` (and `GameOver`, if
-    it ends with `game_over`), and keeping the state the UI draws in the game value. Neither needs modules.
+12. **Port `examples/tui`** (`TicTacToe`) and `RoShamBo` to the new API, each implementing `Game`, and keeping the state
+    the UI draws in the game value. Neither needs modules.
 13. **Docs:** README, crate docs, and update the [Where we are](../where_we_are.md) example in this book.
 
 ## Acceptance criteria

@@ -21,7 +21,7 @@ let overworld_screen = OverworldScreen::open(&host, &ui); // Registers the UI's 
 
 loop {
    if host.step().is_ready() {
-      break; // Game over: `host.output()` or `host.outcome()` says how it ended. (The RPG never gets here.)
+      break; // Game over: `host.outcome()` says how it ended. (The RPG never gets here.)
    }
 
    // Between steps the UI may borrow the game freely...
@@ -49,14 +49,16 @@ It reads the `Registry`'s [status](./coroutines.md#the-games-status) first:
 - **If the game is waiting for an event or a request whose resume handles haven't all been used, `step()` does
   nothing** and returns `Poll::Pending`. The UI can call `step()` every frame without tracking the resume handles'
   state itself.
-- **Otherwise it polls the game future once.** Within that single poll the game runs as far as it can: through any
+- **Otherwise it polls the game future once,** after setting the status to `InProgress` if this is the first `step()`
+  (the status was `NotStarted` until now). Within that single poll the game runs as far as it can: through any
   number of phases, and any number of emits and requests whose listeners and handlers resume immediately, until it
   either:
   - reaches an emit or a request where some listener or the handler keeps its resume handle, so the future returns
     `Pending` and `step()` returns `Poll::Pending`, or
-  - [ends](#ending-the-game), by returning its `Output` or with `ctx.game_over(outcome).await`: `step()` keeps the
-    output (if any), drops the game future, sets the status to `Over`, and returns `Poll::Ready(())`.
-- **If the future returns `Pending` while the status is still `Running`**, the game awaited something posturn did not
+  - [ends](#ending-the-game), by returning its `Outcome` or with `ctx.game_over(outcome).await`: `step()` drops the
+    game future, makes sure the status is `Over` (setting it, with the outcome, if `play` returned), and returns
+    `Poll::Ready(())`.
+- **If the future returns `Pending` while the status is still `InProgress`**, the game awaited something posturn did not
   create (a timer, a channel, another executor's future). `step()` poisons the game and panics: with a no-op waker,
   nothing could ever wake it.
 - Calling `step()` again after it has returned `Poll::Ready(())` panics, as above.
@@ -89,15 +91,13 @@ With `panic = "abort"`, none of this applies: the process ends at the first pani
 
 ## Ending the game
 
-**Decided:** a game ends in one of two ways, depending on how it implements
-[`Game`](./games.md#three-ways-to-end-or-not):
+**Decided:** a game ends with its [`Outcome`](./games.md#three-ways-to-end-or-not), in one of two ways:
 
-- **By returning** its `Output` from `play`. `step()` keeps the value, for `host.output()`.
-- **With `ctx.game_over(outcome).await`**, if it implements `GameOver`, from anywhere it has a `game::Ctx`: its async
-  function, a helper, a phase body, or a hook. The outcome is stored in the `Registry`, for `host.outcome()`.
+- **By returning** it from `play`. `step()` sets the status to `Over(outcome)`.
+- **With `ctx.game_over(outcome).await`**, from anywhere it has a `game::Ctx`: its async function, a helper, a phase
+  body, or a hook. It sets the status to `Over(outcome)` itself.
 
-A game that does neither (`type Output = Infallible;`, no `GameOver`) never ends. `GameOver` extends
-`Game<Output = Infallible>`, so no game can do both.
+Either way, `host.outcome()` reads it afterwards. A game whose `Outcome` is `Infallible` can do neither, and never ends.
 
 <!--
 SPDX-SnippetBegin
@@ -105,13 +105,12 @@ SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
 SPDX-License-Identifier: MIT
 -->
 ```rust,ignore
-impl<G: GameOver> game::Ctx<G> {
-   /// Ends the game with `outcome`. Stores it, sets the status to `Over`, then waits forever: the `.await` never
+impl<G: Game> game::Ctx<G> {
+   /// Ends the game with `outcome`. Sets the status to `Over(outcome)`, then waits forever: the `.await` never
    /// completes, because `step()` drops the game future instead of polling it again. Returns `!`, so it fits anywhere
    /// a value is expected.
    pub async fn game_over(&mut self, outcome: G::Outcome) -> ! {
-      let _ = self.registry().outcome.set(Box::new(outcome)); // Can't already be set: nothing runs after this.
-      *self.registry().status.borrow_mut() = Status::Over;
+      *self.registry().status.borrow_mut() = Status::Over(outcome);
       match std::future::pending::<Infallible>().await {}
    }
 }
@@ -119,38 +118,40 @@ impl<G: GameOver> game::Ctx<G> {
 impl<G: Game> Host<G> {
    /// Whether the game has ended, either way. Always `false` for a game that never ends.
    pub fn is_game_over(&self) -> bool;
-   /// What `play` returned, once it has. Always `None` for a game that implements `GameOver`, whose
-   /// `Output` is `Infallible`.
-   pub fn output(&self) -> Option<&G::Output>;
+   /// Borrows what the game ended with, once it has: what `play` returned, or what it handed to `ctx.game_over`.
+   /// Always `None` for a game that never ends.
+   pub fn borrow_outcome(&self) -> Option<Ref<'_, G::Outcome>>;
+   /// A copy of what the game ended with, once it has. Only for an `Outcome` that is `Copy`; any other is read with
+   /// `borrow_outcome()`.
+   pub fn outcome(&self) -> Option<G::Outcome> where G::Outcome: Copy {
+      self.borrow_outcome().map(|outcome| *outcome)
+   }
 }
 
-impl<G: GameOver> Host<G> {
-   /// The outcome the game handed to `ctx.game_over(outcome)`, once it has.
-   pub fn outcome(&self) -> Option<&G::Outcome>;
-}
+// `borrow_outcome()` borrows it out of `Over`:
+Ref::filter_map(self.registry.status.borrow(), |status| match status {
+   Status::Over(outcome) => Some(outcome),
+   _ => None,
+}).ok()
 ```
 <!-- SPDX-SnippetEnd -->
 
-- **The outcome is checked at compile time.** `game_over` exists only on a `game::Ctx<G>` whose `G` implements
-  `GameOver`, and takes that game's `G::Outcome`. A game that doesn't implement it has no `game_over` to call, and its
-  `Host` has no `outcome()`.
-- **A game that never ends** has neither: its `Output` is `Infallible`, so `play` can't return, and
-  `Host::step()` never returns `Poll::Ready`. The UI ends it by dropping the `Host`.
-- **A game that implements `GameOver` has exactly one way to end.** Its `play` can't return: it either loops forever
-  or ends with `ctx.game_over(outcome).await`, whose type is `!`. (`!` isn't stable as an associated type yet, so
-  `Output`, and with it `play`'s return type, is written `Infallible`, which `!` coerces to.)
-- **A hook can end a `GameOver` game** with `ctx.game_over(outcome).await`, whatever its phase's `Output`. Nothing
-  after it runs: not the rest of the hook, not the hooks or body still to come, and not `play`. A
-  hook in a game that returns can't end it directly; it reports back through its phase's `Output`, and the main loop
-  returns.
+- **The outcome is checked at compile time.** `game_over` takes the game's `G::Outcome`, the same type `play` returns,
+  so the game can't end with anything else. A game that never ends has an `Outcome` of `Infallible`: `play` can't
+  return, there is no value to hand `game_over`, and `Host::step()` never returns `Poll::Ready`. The UI ends it by
+  dropping the `Host`.
+- **A hook can end the game** with `ctx.game_over(outcome).await`, whatever its phase's `Output`. Nothing after it
+  runs: not the rest of the hook, not the hooks or body still to come, and not `play`. `game_over` returns `!`, so it
+  fits anywhere a value is expected.
 - **The UI sees the end as `Poll::Ready(())`** from the `step()` in which it happened, and from then on
-  `host.is_game_over()` is `true`, and `host.output()` or `host.outcome()` is `Some`. The game future is dropped then,
-  so `play`'s locals are freed, but the `Registry` lives on in the `Host`: the game value still shows the final
-  state, for example the board.
-- **The output and the outcome are borrowed,** like the game value: `output()` from the `Host`, `outcome()` from the
-  `Registry`, which keeps it type-erased as a `Box<dyn Any>` in a `OnceCell` (the `Registry` can't name
-  `G::Outcome`, which only exists when `G: GameOver`). `outcome()` downcasts it, which always succeeds: only
-  `game_over` on a `game::Ctx<G>` fills it, with a `G::Outcome`. A UI that wants to keep either one clones it.
+  `host.is_game_over()` is `true`, and `host.borrow_outcome()` (and `host.outcome()`) is `Some`. The game future is
+  dropped then, so `play`'s locals are freed, but the `Registry` lives on in the `Host`: the game value still shows the
+  final state, for example the board.
+- **The outcome is borrowed** from the status, like the game value from its `RefCell`: `Over` holds it fully typed, so
+  neither query needs a downcast. `borrow_outcome()` returns a `Ref`, which the UI drops before the next `step()`.
+  `outcome()` copies the outcome out instead, for the common case of a small `Copy` outcome, such as a `Score` or
+  `TicTacToe`'s `Outcome`, so the UI never holds a borrow. A UI that wants to keep an outcome that isn't `Copy` clones
+  it from `borrow_outcome()`.
 - **Stepping a finished game panics**, with "The game is over and cannot be continued." The game side needs no query:
   once the game has ended, no game code ever runs again.
 
@@ -161,9 +162,8 @@ shape: `Poll::Pending` while the game is waiting (or has just handed control ove
 is over. It's also familiar to anyone who knows Rust's `Future`s, which is fitting, since `step()` is a thin wrapper
 around polling the game future.
 
-It is `Poll<()>`, not `Poll<G::Output>`: a game that ends with `game_over` has an `Output` of `Infallible`, so its
-`Poll` could never be `Ready`. Both ways of ending are reported the same way, and read afterwards with `output()` or
-`outcome()`.
+It is `Poll<()>`, not `Poll<G::Outcome>`: the outcome stays in the status, where `borrow_outcome()` can borrow it as
+often as the UI likes, instead of being handed over once by the `step()` that ended the game.
 
 ## One suspension at a time
 
