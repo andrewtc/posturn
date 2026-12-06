@@ -10,10 +10,11 @@ New questions that come up during implementation go here; decisions are recorded
 
 ## Can a game wrap another game?
 
-Making `Registry`, `game::Ctx`, and `phase::Next` generic over the game type (so that [`GameOver`](./games.md) can turn
-`game_over` on) means a wrapper can't delegate to the game it wraps: `IceAndRest<G>::set_up` receives a
-`&mut Registry<IceAndRest<G>>`, but `G::set_up` needs a `&mut Registry<G>`, and `G::play` needs a
-`game::Ctx<G>`. When the same types were generic over the game's `Outcome` instead, a wrapper with the same outcome fit.
+Making `Registry`, `game::Ctx`, and `phase::Next` generic over the game type (so that
+[`game()`](./games.md#borrowing-the-game) can return the game value) means a wrapper can't delegate to the game it
+wraps: `IceAndRest<G>::set_up` receives a `&mut Registry<IceAndRest<G>>`, but `G::set_up` needs a `&mut Registry<G>`,
+and `G::play` needs a `game::Ctx<G>`. Making them generic over the game's `Outcome` instead would let a wrapper with the
+same outcome fit, but then `game()` couldn't return the game value.
 
 For now, a game that accepts mods defines a trait for them and installs them during its own `set_up`, as the
 [RPG](./example.md#a-mod-that-overrides-behavior) does. Mods and minigames written for any game can still be generic

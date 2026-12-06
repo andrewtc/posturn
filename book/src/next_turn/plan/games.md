@@ -9,12 +9,12 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 **Decided:** `Play` is replaced by a much smaller trait, `Game`. A type implementing `Game` holds the game's state
 (board, players, turn...), starting with everything needed to start one game, and _is_ the game as far as `posturn` is
 concerned: `Host<TicTacToe>` hosts a `TicTacToe`. It has two methods: `set_up`, optional, registers the game's initial
-hooks, and `play`, an `async fn`, is the game itself, which `posturn` runs. What `play` returns is the game's `Output`.
+hooks, and `play`, an `async fn`, is the game itself, which `posturn` runs. What the game ends with is its `Outcome`.
 After setup, the game value is [shared](#borrowing-the-game): the game borrows it (mutably) through its `game::Ctx`, and
 the host application (immutably) through the `Host` and its callbacks.
 
-A second, optional trait, `GameOver`, lets a game end from anywhere, with `ctx.game_over(outcome).await`, instead of by
-returning.
+A game ends by returning its `Outcome` from `play`, or from anywhere it has a `game::Ctx`, by handing it to
+`ctx.game_over(outcome).await`. See [Three ways to end (or not)](#three-ways-to-end-or-not).
 
 <!--
 SPDX-SnippetBegin
@@ -27,9 +27,9 @@ SPDX-License-Identifier: MIT
 /// A game that `posturn` can host: its state, how to set it up, and how to play it.
 #[expect(async_fn_in_trait)] // `posturn` is single-threaded: no caller needs `play`'s future to be `Send`.
 pub trait Game: Sized + 'static {
-   /// What `play` returns, which ends the game. `Infallible` for a game that never returns. Every game that implements
-   /// `GameOver` must use it.
-   type Output: 'static;
+   /// What the game ends with: what `play` returns, and what `ctx.game_over(outcome)` takes. `Infallible` for a game
+   /// that never ends.
+   type Outcome: 'static;
 
    /// Registers the game's initial hooks. Called once, by `Host::new`, before `play`. Does nothing by default.
    fn set_up(&mut self, registry: &mut Registry<Self>) {}
@@ -37,14 +37,7 @@ pub trait Game: Sized + 'static {
    /// The game itself. Called once, after `set_up`, with the game's one and only `game::Ctx`; nothing runs until the
    /// first `step()`. Takes no `self`: the game value is in the `Registry` by then, reached with `ctx.game()` and
    /// `ctx.game_mut()`.
-   async fn play(ctx: game::Ctx<Self>) -> Self::Output;
-}
-
-/// Lets a game end from anywhere it has a `game::Ctx`, with `ctx.game_over(outcome).await`. Only for a game whose
-/// `play` never returns, so that each game ends in one way at most.
-pub trait GameOver: Game<Output = Infallible> {
-   /// What the game ends with, handed over by `ctx.game_over(outcome)`.
-   type Outcome: 'static;
+   async fn play(ctx: game::Ctx<Self>) -> Self::Outcome;
 }
 ```
 <!-- SPDX-SnippetEnd -->
@@ -58,66 +51,49 @@ SPDX-License-Identifier: MIT
 -->
 ```rust,ignore
 pub mod tic_tac_toe {
+   /// A request: the game can't continue until `player` picks a cell. The UI answers it.
+   pub struct ChooseCellRequest { pub player: Player }
+   impl Request for ChooseCellRequest { type Response = Cell; }
+
+   /// An event: a piece was placed. The UI may animate it before letting the game continue.
+   pub struct PiecePlacedEvent { pub player: Player, pub cell: Cell }
+   impl Event for PiecePlacedEvent { type Priority = (); }
+
    /// The game, and everything the UI may look at: the UI reads it with `host.game()`.
    pub struct TicTacToe {
       pub board: Board,
       pub turn: Player,
-      /// Keeps `check_for_win` hooked for as long as the game lives.
-      check_for_win: Option<Handle>,
    }
 
    impl TicTacToe {
       pub fn new(size: u16, first_player: Player) -> Self {
-         TicTacToe { board: Board::new(size), turn: first_player, check_for_win: None }
+         TicTacToe { board: Board::new(size), turn: first_player }
       }
    }
 
+   #[derive(Clone, Copy)]
    pub enum Outcome { Win(Player), Draw }
 
    impl Game for TicTacToe {
-      type Output = Infallible; // `play` never returns: the game ends with `ctx.game_over(outcome)`.
+      type Outcome = Outcome;
 
-      fn set_up(&mut self, registry: &mut Registry<Self>) {
-         // The game value lives as long as the game, so the handle it keeps keeps the hook registered for good.
-         // (`PlacePiecePhase` has `type Priority = ()`, so only registration order decides its hooks' order.)
-         self.check_for_win = Some(registry.on_phase((), check_for_win));
-      }
+      // No hooks to register, so `set_up` is left out.
 
-      // Written `-> Infallible`, as the trait says: an impl can't write `-> !` here. The body's type is `!`, which
-      // coerces to it.
-      async fn play(mut ctx: game::Ctx<Self>) -> Infallible {
+      async fn play(mut ctx: game::Ctx<Self>) -> Outcome {
          while !ctx.game().board.is_full() {
             // Each borrow of the game ends with its statement, before the next suspension.
             let player = ctx.game().turn;
-            let cell = ctx.submit(ChooseCellRequest { player }).await;
-            ctx.run(PlacePiecePhase { player, cell }, place_piece).await;
+            let cell = ctx.submit(ChooseCellRequest { player }).await; // The UI asks the player.
+            ctx.game_mut().board.place(cell, player);
+            ctx.emit(PiecePlacedEvent { player, cell }).await; // The UI animates it.
+
+            // No `.await` in this block, so the borrow may last into it.
+            if let Some(winner) = ctx.game().board.winner() {
+               return Outcome::Win(winner);
+            }
             ctx.game_mut().turn = player.other();
          }
-         // A win ends the game earlier, from inside `check_for_win`.
-         ctx.game_over(Outcome::Draw).await
-      }
-   }
-
-   // Lets the game, and its hooks, call `ctx.game_over(outcome)`.
-   impl GameOver for TicTacToe {
-      type Outcome = Outcome;
-   }
-
-   /// The body of `PlacePiecePhase`.
-   async fn place_piece(ctx: &mut game::Ctx<TicTacToe>, phase: PlacePiecePhase) {
-      ctx.game_mut().board.place(phase.cell, phase.player);
-      ctx.emit(PiecePlacedEvent { player: phase.player, cell: phase.cell }).await; // The UI animates it.
-   }
-
-   /// Hooked on every `PlacePiecePhase`: ends the game as soon as someone has won.
-   async fn check_for_win(
-      ctx: &mut game::Ctx<TicTacToe>, phase: PlacePiecePhase, next: phase::Next<PlacePiecePhase, TicTacToe>,
-   ) {
-      next.forward(ctx, phase).await; // Place the piece.
-      // Finish with the borrow first: in an `if let`, it would last into the block, past `game_over`.
-      let winner = ctx.game().board.winner();
-      if let Some(winner) = winner {
-         ctx.game_over(Outcome::Win(winner)).await;
+         Outcome::Draw
       }
    }
 }
@@ -126,39 +102,46 @@ let mut host = Host::new(TicTacToe::new(3, Player::X)); // Host<TicTacToe>
 ```
 <!-- SPDX-SnippetEnd -->
 
-`TicTacToe` needs nothing else to share its state: the UI draws `host.game().board` between steps, and its listeners
-and handlers read the same board through the `host::Ctx` they receive.
+`TicTacToe` needs nothing else to share its state: the UI draws `host.game().board` between steps, answers each
+`ChooseCellRequest` with the cell the player picked, and animates each `PiecePlacedEvent`. Its listeners and handlers
+read the same board through the `host::Ctx` they receive. (Changing a game's behavior from the inside, with phases and
+hooks, is shown in the [worked example](./example.md).)
 
 ## Three ways to end (or not)
 
-**Decided:** how a game ends is a matter of style, so `posturn` supports each of these, and the compiler checks that a
-game picks exactly one:
+**Decided:** how a game ends is a matter of style, so `posturn` supports each of these, with one associated type,
+`Outcome`:
 
-| The game... | `type Output` | `impl GameOver`? | Ends with | The UI reads |
-| --- | --- | --- | --- | --- |
-| never ends (the [RPG](./example.md)) | `Infallible` | no | nothing: the UI drops the `Host` | — |
-| returns a result from `play` | the result's type, e.g. `Score` | no (it can't) | `return score` | `host.output()` |
-| ends from anywhere, e.g. inside a hook (`TicTacToe`) | `Infallible` | yes, with its `Outcome` | `ctx.game_over(outcome).await` | `host.outcome()` |
+| The game... | `type Outcome` | Ends with | The UI reads |
+| --- | --- | --- | --- |
+| never ends (the [RPG](./example.md)) | `Infallible` | nothing: the UI drops the `Host` | — |
+| returns a result from `play` (`TicTacToe`) | the result's type, e.g. `Outcome` | `return outcome` | `host.outcome()` |
+| ends from anywhere, e.g. inside a hook | e.g. `Score` | `ctx.game_over(outcome).await` | `host.outcome()` |
 
-- **A game that never ends** writes `type Output = Infallible;` and loops forever in `play`. Its
-  `game::Ctx` has no `game_over`, and its `Host` never reports the game over.
-- **A game that returns** names its result as `Output`, and `play` returns it, like any `async fn`. This
-  suits a game whose end is decided in its main loop. A hook can't end such a game by itself: it has to report back
-  through its phase's `Output`, for the main loop to `return`.
-- **A game that implements `GameOver`** can end from anywhere it has a `game::Ctx`: `play`, a helper, a
-  phase body, or a hook. Games often end in some arbitrary state, deep inside a phase, rather than where `play` could
-  return a value. See [Ending the game](./driving.md#ending-the-game).
+- **A game that never ends** writes `type Outcome = Infallible;` and loops forever in `play`. Its `game::Ctx` still has
+  `game_over`, but there is no `Infallible` to call it with, and its `Host` never reports the game over.
+- **A game that returns** returns its `Outcome` from `play`, like any `async fn`. This suits a game whose end is
+  decided in its main loop.
+- **A game can also end from anywhere** it has a `game::Ctx`: `play`, a helper, a phase body, or a hook. Games often
+  end in some arbitrary state, deep inside a phase, rather than where `play` could return a value. See [Ending the
+  game](./driving.md#ending-the-game).
 
-**`GameOver` extends `Game<Output = Infallible>`** so that a game can't do both. Implementing `GameOver` for a game
-whose `Output` is anything else fails to compile ("type mismatch resolving `<Quiz as Game>::Output == Infallible`"), so
-a `Host` never has to decide between an output and an outcome.
+The last two mix freely: a game can return its `Outcome` from `play` in the usual case, and end early with
+`ctx.game_over(outcome)` from a hook.
 
-**Neither associated type has a default.** A default (`type Output = !;`) needs `associated_type_defaults`, and naming
-`!` outside a function's return type needs `never_type`; neither is stable. So a game that never returns writes
-`type Output = Infallible;`, and its `play` returns `Infallible` too: an impl must match the trait's `-> Self::Output`,
-so it can't write `-> !`. Its body still has type `!` (a `loop`, or `ctx.game_over(..).await`), which coerces. A free
-helper that never returns can still be an `async fn` returning `!`. Once both features are stable, `Output` can
-default to `!`, and `GameOver` can extend `Game<Output = !>`.
+**Decided: one `Outcome` for both ways of ending.** What `play` returns and what `game_over` takes are the same type, so
+once the game is over, the `Registry`'s [status](./coroutines.md#the-games-status) holds it as `Over(G::Outcome)`: fully
+typed, with no downcast, and no slot that is empty until the game ends. The `Host` has one query for it,
+`borrow_outcome()` (or `outcome()`, which copies a `Copy` outcome), whichever way the game ended. (A separate, opt-in
+trait for ending from anywhere would make `Over`'s type depend on whether a game implements that trait. Stable Rust can
+only express that through another associated type on `Game`, which would defeat the point of a separate trait.)
+
+**`Outcome` has no default.** A default (`type Outcome = !;`) needs `associated_type_defaults`, and naming `!` outside
+a function's return type needs `never_type`; neither is stable. So a game that never ends writes
+`type Outcome = Infallible;`, and its `play` returns `Infallible` too: an impl must match the trait's
+`-> Self::Outcome`, so it can't write `-> !`. Its body still has type `!` (a `loop`), which coerces. A free helper
+that never returns can still be an `async fn` returning `!`. Once both features are stable, `Outcome` can default to
+`!`.
 
 ## What `Host::new` does
 
@@ -226,8 +209,8 @@ let turn = ctx.game().turn;
 
 - **`play` takes no `self`.** If it held `&mut self` for the whole game, the UI couldn't borrow the game in between,
   and nothing could stop it trying except a runtime panic. Through `ctx.game_mut()`, each borrow lasts only until the
-  next suspension, and holding one across an `.await` is a compile error (`E0502`). A prototype confirmed this, and
-  that `host.game()` held across `step()` is one too.
+  next suspension, and holding one across an `.await` is a compile error (`E0502`), and so is holding
+  `host.game()` across `step()`.
 - **`set_up` still takes `&mut self`.** It runs before the game is shared, so it changes the game directly; no context
   exists yet that could borrow it.
 - **The game outlives `play`.** It stays in the `Registry` after the game ends, so the UI can show its final state.
@@ -240,7 +223,7 @@ let turn = ctx.game().turn;
 
 ## `Registry`
 
-The `Registry<G>` (renamed `Game` for a while, now back to its name in `src/`) holds all shared state (its fields are
+The `Registry<G>` holds all shared state (its fields are
 listed under [Inside the `Registry`](./host.md#inside-the-registry)). It's mostly internal to the `Host`: the user only
 ever sees it as `&mut Registry<Self>` during `set_up`, where its job is registering the game's initial hooks. (With the
 optional `module` feature, it also inserts the game's [modules](../../modules.md#inserting-modules) there.)
@@ -285,12 +268,12 @@ implementors see nothing.
 - **Everything that can see the game is generic over the game type.** `Play`'s `Event` and `Input` associated types
   are gone, replaced by individual [event and request types](./events.md) (and [phase types](./phases.md)). What
   remains is the game type itself: `Host<G>`, `Registry<G>`, `game::Ctx<G>`, `host::Ctx<'_, G>`, and
-  `phase::Next<P, G>` all name it, so that `game()` returns a `G`, and `ctx.game_over(outcome)` exists exactly when
-  `G: GameOver`, and takes a `G::Outcome`. The resume handles and the message traits don't depend on it.
+  `phase::Next<P, G>` all name it, so that `game()` returns a `G`, and `ctx.game_over(outcome)` takes a
+  `G::Outcome`. So do the resume handles, which reach the status. The message traits don't depend on it.
 - **Code that runs inside the game names the game, or is generic over it.** The RPG's helpers take
   `&mut game::Ctx<Rpg>`. A helper meant for any game, such as a reusable minigame or a mod's hooks, is generic:
   `async fn play<G: Game>(ctx: &mut game::Ctx<G>)`. It then can't name the game's fields, or call `game_over` unless it
-  asks for `G: GameOver<Outcome = ..>`. (Generic code with state of its own is what [modules](../../modules.md) are
+  asks for `G: Game<Outcome = ..>`. (Generic code with state of its own is what [modules](../../modules.md) are
   for.)
 - **State is shared through the game value.** Its fields can be read by the UI; `play`'s local variables are the
   game's only truly private state. See [Borrowing the game](#borrowing-the-game).
@@ -302,4 +285,4 @@ implementors see nothing.
 - **A game can't wrap another game.** `Registry<Wrapper<G>>` isn't a `Registry<G>`, so a wrapper's `set_up` can't
   hand its registry to the game it wraps. A game that accepts mods installs them itself; see [A mod that overrides
   behavior](./example.md#a-mod-that-overrides-behavior) and [Open questions](./open_questions.md).
-- **"New Game" is `Host::new(game)` again**, with a fresh game value.
+- **To start a new game, create a new `Host`** with `Host::new(game)` and a fresh game value.

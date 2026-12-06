@@ -89,10 +89,10 @@ impl Rpg {
    }
 }
 
-/// The game never ends (`play` loops forever): its `Output` is `Infallible`, and it doesn't implement `GameOver`, so
-/// its `game::Ctx` has no `game_over` to call.
+/// The game never ends (`play` loops forever): its `Outcome` is `Infallible`, so there is nothing to return, or to hand
+/// to `ctx.game_over`.
 impl Game for Rpg {
-   type Output = Infallible;
+   type Outcome = Infallible;
 
    fn set_up(&mut self, registry: &mut Registry<Self>) {
       // Hook our own move phase, so that mods (at a higher priority) can wrap or override it. It's part of the rules

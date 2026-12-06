@@ -13,7 +13,8 @@ future is the state machine. No dependencies are needed.
 everything on this page concerns `emit` and `submit` alone.
 
 **Decided:** what the game is doing is recorded in one place, the **[status](#the-games-status)** of its
-[`Registry`](./host.md#inside-the-registry): running, waiting for an event, waiting for a request, over, or poisoned.
+[`Registry`](./host.md#inside-the-registry): not started, in progress, paused at an event, waiting for a request, over
+(with what the game ended with), or poisoned.
 There is no separate pending state per message. `emit` and `submit` set the status before calling the callbacks; each
 resume handle holds a `Weak` to the status and updates it when it is dropped or used; and `Host::step()` reads it to
 decide whether to poll.
@@ -24,12 +25,12 @@ resume handle and its own status. They differ enough that sharing one generic me
 | | Event | Request |
 | --- | --- | --- |
 | Who is called | every listener, in priority order | the one handler |
-| What each callback gets | its own `event::Resume<E>` | a `request::Resume<R>` |
+| What each callback gets | its own `event::Resume<E, G>` | a `request::Resume<R, G>` |
 | How the UI lets the game continue | **every** resume handle is **dropped** | `resume.with(value)` answers |
 | What flows back | nothing | an `R::Response` |
 | Can it go wrong? | no: every drop is fine | yes: dropping it unused abandons the request |
-| Status while waiting | `PendingEvent { event_type, outstanding }` | `PendingRequest { request_type }` |
-| What the game awaits | the status turning back to `Running` | the response, in a slot shared with the `Resume` |
+| Status while waiting | `Paused { event_type, outstanding }` | `Waiting { request_type }` |
+| What the game awaits | the status turning back to `InProgress` | the response, in a slot shared with the `Resume` |
 
 Both resume handles are named `Resume`; each lives in its own module, so the plan always writes them module-qualified:
 `event::Resume` and `request::Resume`.
@@ -48,25 +49,26 @@ SPDX-License-Identifier: MIT
 // In `posturn::game` (private):
 
 /// What the game is doing, as far as `Host::step()` is concerned.
-enum Status {
+enum Status<G: Game> {
+   /// `step()` has never been called: the game hasn't run at all. The first `step()` sets `InProgress`.
+   NotStarted,
    /// Running, or ready to run: `step()` polls the game.
-   Running,
-   /// Waiting for every listener of an event to drop its `event::Resume`.
-   PendingEvent {
+   InProgress,
+   /// Paused at an event, until every listener has dropped its `event::Resume`.
+   Paused {
       /// `std::any::type_name` of the event, for diagnostics.
       event_type: &'static str,
       /// How many `event::Resume`s are still alive.
       outstanding: usize,
    },
    /// Waiting for the handler of a request to answer it with `request::Resume::with`.
-   PendingRequest {
+   Waiting {
       /// `std::any::type_name` of the request, for diagnostics.
       request_type: &'static str,
    },
-   /// The game is over: it returned its `Output` (kept by the `Host`), or called `ctx.game_over(outcome)` (the
-   /// outcome is in the `Registry`'s `outcome` slot). The `step()` in which it ends returns `Poll::Ready(())`; any
-   /// later one panics.
-   Over,
+   /// The game is over, with what it ended with: the `Outcome` that `play` returned, or that it handed to
+   /// `ctx.game_over(outcome)`. The `step()` in which it ends returns `Poll::Ready(())`; any later one panics.
+   Over(G::Outcome),
    /// Something went wrong; every later `step()` panics. Carries no message: see below.
    Poisoned,
 }
@@ -74,41 +76,44 @@ enum Status {
 // In the `Registry<G>`:
 
 /// Shared with every resume handle, each of which holds a `Weak` to it.
-status: Rc<RefCell<Status>>,
-/// Filled by `ctx.game_over(outcome)`, when the status becomes `Over`. Holds a `G::Outcome`.
-outcome: OnceCell<Box<dyn Any>>,
+status: Rc<RefCell<Status<G>>>,
 ```
 <!-- SPDX-SnippetEnd -->
 
-**Decided: `Over` doesn't carry the outcome itself; the `Registry` keeps it next to the status.** The resume handles
-reach the status through a `Weak`, so if `Status` held the outcome, `event::Resume`, `request::Resume`, and every
-listener and handler that receives one would need a type parameter for it. Keeping it in its own slot leaves `Status`,
-the resume handles, and everything on the UI's side of a callback free of it. (The variant is `Over`, not `GameOver`,
-so as not to be mistaken for the `GameOver` trait.)
+**Decided: `Over` carries what the game ended with.** While the game is over there is always an outcome, and while it
+isn't there never is, so the outcome belongs inside `Over`, not in a slot of its own that is empty until then. Its type
+is the game's [`Outcome`](./games.md#three-ways-to-end-or-not), whichever way the game ended.
+
+**Decided: the resume handles are generic over the game.** Carrying the outcome makes `Status` generic, and each
+resume handle holds a `Weak<RefCell<Status<G>>>`, so `event::Resume<E, G>` and `request::Resume<R, G>` name the game
+type too. A listener or handler closure has it inferred; UI code that stores a resume handle names it, as in
+`event::Resume<BattleStartedEvent, Rpg>`.
 
 `Host::step()` checks it before polling:
 
 | Status | `step()` |
 | --- | --- |
-| `Running` | polls the game |
-| `PendingEvent` or `PendingRequest` | returns `Poll::Pending` without polling |
+| `NotStarted` | sets `InProgress`, then polls the game |
+| `InProgress` | polls the game |
+| `Paused` or `Waiting` | returns `Poll::Pending` without polling |
 | `Over` | panics: the game is over |
 | `Poisoned` | panics with one fixed message |
 
 **Who changes it:**
 
-- `emit` sets `PendingEvent`, and each `event::Resume` counts `outstanding` down when it is dropped. The last one
-  sets `Running`.
-- `submit` sets `PendingRequest`, and `request::Resume::with` sets `Running`.
+- `Host::new` sets `NotStarted`, and the first `step()` sets `InProgress`. Nothing sets `NotStarted` again.
+- `emit` sets `Paused`, and each `event::Resume` counts `outstanding` down when it is dropped. The last one sets
+  `InProgress`.
+- `submit` sets `Waiting`, and `request::Resume::with` sets `InProgress`.
 - A `request::Resume` dropped without being used sets `Poisoned`: the request was abandoned.
-- [`ctx.game_over(outcome)`](./driving.md#ending-the-game) stores the outcome and sets `Over`, which nothing changes
-  again. (`step()` checks for it right after polling, so the `step()` in which the game ends returns `Poll::Ready(())`
+- [`ctx.game_over(outcome)`](./driving.md#ending-the-game) sets `Over(outcome)`, which nothing changes again.
+  (`step()` checks for it right after polling, so the `step()` in which the game ends returns `Poll::Ready(())`
   instead of panicking.)
-- `step()` sets `Over` itself when the game future returns its `Output`.
+- `step()` sets `Over` itself, with the `Outcome`, when the game future returns one.
 - `step()`'s guard sets `Poisoned` if a panic unwinds out of the game (see [When something
   panics](./driving.md#when-something-panics)). So does `step()` itself, just before it panics, if the game returns
-  `Pending` while the status is still `Running`: the game awaited a future that `posturn` didn't create, which nothing
-  will ever wake.
+  `Pending` while the status is still `InProgress`: the game awaited a future that `posturn` didn't create, which
+  nothing will ever wake.
 
 **Decided: one message for every poisoned game.** Whatever poisoned it, `step()` panics with:
 
@@ -133,31 +138,31 @@ SPDX-License-Identifier: MIT
 ```rust,ignore
 /// `posturn::event::Resume`. Handed to each listener registered with `Host::on_event`. Has no methods: dropping it
 /// lets the game continue, once every other listener's `Resume` has been dropped too.
-pub struct Resume<E: Event> {
+pub struct Resume<E: Event, G: Game> {
    /// The `Registry`'s status. Dies with the `Registry`, which holds the only strong `Rc`.
-   status: Weak<RefCell<Status>>,
+   status: Weak<RefCell<Status<G>>>,
    _event: PhantomData<fn(E)>,
 }
 
-impl<E: Event> Resume<E> {
-   /// Only `emit` creates one, while the status is `PendingEvent`.
-   fn new(status: &Rc<RefCell<Status>>) -> Self {
-      if let Status::PendingEvent { outstanding, .. } = &mut *status.borrow_mut() {
+impl<E: Event, G: Game> Resume<E, G> {
+   /// Only `emit` creates one, while the status is `Paused`.
+   fn new(status: &Rc<RefCell<Status<G>>>) -> Self {
+      if let Status::Paused { outstanding, .. } = &mut *status.borrow_mut() {
          *outstanding += 1;
       }
       Resume { status: Rc::downgrade(status), _event: PhantomData }
    }
 }
 
-impl<E: Event> Drop for Resume<E> {
+impl<E: Event, G: Game> Drop for Resume<E, G> {
    fn drop(&mut self) {
       // If the `Host` is gone, nobody is waiting any more.
       let Some(cell) = self.status.upgrade() else { return };
       let mut status = cell.borrow_mut();
-      if let Status::PendingEvent { outstanding, .. } = &mut *status {
+      if let Status::Paused { outstanding, .. } = &mut *status {
          *outstanding -= 1;
          if *outstanding == 0 {
-            *status = Status::Running;
+            *status = Status::InProgress;
          }
       }
    }
@@ -194,25 +199,26 @@ classDiagram
 
     class Callback["-Callback#lt;E, G#gt;"] {
         <<type = dyn Fn>>
-        #40;host::Ctx#lt;'_, G#gt;, &E, Resume#lt;E#gt;#41;
+        #40;host::Ctx#lt;'_, G#gt;, &E, Resume#lt;E, G#gt;#41;
     }
 
-    class Resume~E~ {
-        -status: Weak#lt;RefCell#lt;Status#gt;#gt;
+    class Resume["Resume#lt;E, G#gt;"] {
+        -status: Weak#lt;RefCell#lt;Status#lt;G#gt;#gt;#gt;
         drop() counts down
     }
 
-    class Status["-game::Status"] {
+    class Status["-game::Status#lt;G#gt;"] {
         <<enum>>
-        Running
-        PendingEvent
-        PendingRequest
-        Over
+        NotStarted
+        InProgress
+        Paused
+        Waiting
+        Over#40;G::Outcome#41;
         Poisoned
     }
 
     Listener "*" --o "1" Def : sorted
-    Resume ..> Status : counts down PendingEvent
+    Resume ..> Status : counts Paused up, then down
     Callback <-- Listener : holds
     Resume <.. Callback : receives one each
 
@@ -236,16 +242,16 @@ SPDX-License-Identifier: MIT
 -->
 ```rust,ignore
 /// `posturn::request::Resume`. Handed to the handler registered with `Host::on_request`.
-pub struct Resume<R: Request> {
+pub struct Resume<R: Request, G: Game> {
    /// The `Registry`'s status. Dies with the `Registry`.
-   status: Weak<RefCell<Status>>,
+   status: Weak<RefCell<Status<G>>>,
    /// Shared with `submit`, which takes the response out once the game is polled again.
    response: Rc<Cell<Option<R::Response>>>,
    /// Set by `with`, so that `drop` can tell an answered request from an abandoned one.
    answered: bool,
 }
 
-impl<R: Request> Resume<R> {
+impl<R: Request, G: Game> Resume<R, G> {
    /// Answers the request. Consumes the resume handle, so a request is answered at most once.
    ///
    /// Returns `Err(value)`, handing the value back, if the `Host` that made the request has been dropped (for
@@ -254,12 +260,12 @@ impl<R: Request> Resume<R> {
       self.answered = true;
       let Some(status) = self.status.upgrade() else { return Err(value) };
       self.response.set(Some(value));
-      *status.borrow_mut() = Status::Running;
+      *status.borrow_mut() = Status::InProgress;
       Ok(())
    }
 }
 
-impl<R: Request> Drop for Resume<R> {
+impl<R: Request, G: Game> Drop for Resume<R, G> {
    fn drop(&mut self) {
       // An unused resume handle abandons the request. If the `Host` is gone, nobody is waiting, so it's harmless.
       if self.answered { return }
@@ -294,30 +300,31 @@ classDiagram
 
     class Callback["-Callback#lt;R, G#gt;"] {
         <<type = dyn Fn>>
-        #40;host::Ctx#lt;'_, G#gt;, &R, Resume#lt;R#gt;#41;
+        #40;host::Ctx#lt;'_, G#gt;, &R, Resume#lt;R, G#gt;#41;
     }
 
-    class Resume~R~ {
-        -status: Weak#lt;RefCell#lt;Status#gt;#gt;
+    class Resume["Resume#lt;R, G#gt;"] {
+        -status: Weak#lt;RefCell#lt;Status#lt;G#gt;#gt;#gt;
         -response: Rc#lt;Cell#lt;Option#lt;R::Response#gt;#gt;#gt;
         -answered: bool
         +with(value: R::Response) Result#lt;#40;#41;, R::Response#gt;
         drop() abandons unless answered
     }
 
-    class Status["-game::Status"] {
+    class Status["-game::Status#lt;G#gt;"] {
         <<enum>>
-        Running
-        PendingEvent
-        PendingRequest
-        Over
+        NotStarted
+        InProgress
+        Paused
+        Waiting
+        Over#40;G::Outcome#41;
         Poisoned
     }
 
     Def "1" o-- "0..1" Handler : the one
     Handler --> Callback : holds
     Callback ..> Resume : receives
-    Resume ..> Status : sets Running or Poisoned
+    Resume ..> Status : sets InProgress or Poisoned
 
     style Resume fill:#7a3e14,stroke:#f0a060,stroke-width:2px,color:#ffffff
     style Def fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
@@ -346,7 +353,7 @@ one that does can, say, discard a stale prompt.
 
 ## The no-op waker
 
-`Host::step()` polls with `Waker::noop()` (stable since Rust 1.85, well within the 1.86 MSRV).
+`Host::step()` polls with `Waker::noop()` (stable since Rust 1.85, the MSRV).
 Wakeups are meaningless here: the caller always knows when to poll again, namely after dropping an `event::Resume` or
 answering a `request::Resume`.
 
