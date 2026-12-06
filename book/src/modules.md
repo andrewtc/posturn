@@ -6,9 +6,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Modules
 
-> 🚧 **Deferred.** Modules are an optional part of `v0.4`, and will be implemented only after the rest of the library
-> ([the plan](./next_turn/plan.md)) works with `Game` alone. This chapter collects what is already decided about them,
-> so that it isn't lost in the meantime. The rest of the plan doesn't use modules, and its diagrams leave them out.
+> 🚧 **Deferred.** Modules are an optional part of `v0.4`, implemented only after the rest of the library
+> ([the plan](./next_turn/plan.md)) works with `Game` alone. The rest of the plan doesn't use modules, and its diagrams
+> leave them out.
 
 A **module** is a piece of game state, published so that the host application can inspect it, such as an
 `OverworldModule` holding the level and party position, or a `BattleModule` holding the current battle.
@@ -34,7 +34,7 @@ exists for modules:
 | Item | Where | Gated how |
 | --- | --- | --- |
 | `Module`, `module::Borrow`, `module::BorrowMut`, the sealing trait | `posturn::module` | the whole module |
-| `module::Map` (formerly the private `game::Modules`) | `posturn::module` | the whole module |
+| `module::Map` | `posturn::module` | the whole module |
 | `impl module::Borrow` for `Registry`, `game::Ctx`, `host::Ctx`, and `Host`; `impl module::BorrowMut` for `Registry` and `game::Ctx` | `posturn::module` | the whole module |
 | `Registry::insert` | `posturn::game` | `#[cfg(feature = "module")]` on the method |
 | `Registry`'s `modules: module::Map` field | `posturn::game` | `#[cfg(feature = "module")]` on the field |
@@ -224,7 +224,7 @@ belongs purely to the UI (cursor position, selected menu item, camera) lives in 
 
 **Decided:** the [borrowing rule](./next_turn/plan/host.md#the-borrowing-rule) covers module borrows exactly as it
 covers borrows of the game value: module borrows take `&self`, on every type, and everything that suspends the game
-(or steps it) takes `&mut self`. A prototype confirmed that each of these violations is rejected:
+(or steps it) takes `&mut self`. Each of these violations is rejected:
 
 | Violation | Result |
 | --- | --- |
@@ -317,8 +317,8 @@ Ref::map(cell.borrow(), |m| (m as &dyn Any).downcast_ref::<M>().unwrap())
 ```
 <!-- SPDX-SnippetEnd -->
 
-- **Trait upcasting.** `m as &dyn Any` upcasts `&dyn Module` to `&dyn Any`, stable since Rust 1.86, the plan's MSRV
-  (which the core already needs for `game::AnyDef`). The downcast always succeeds because the map is keyed by
+- **Trait upcasting.** `m as &dyn Any` upcasts `&dyn Module` to `&dyn Any`, stable since Rust 1.86, one release past
+  the core's MSRV (see [To revisit](#to-revisit)). The downcast always succeeds because the map is keyed by
   `TypeId::of::<M>()`. `borrow_mut` is the same with `RefMut::map`.
 - **Keyed by the module's own type** (`M`), unlike a definition, which is keyed by the event, request, or phase type
   it is for.
@@ -359,12 +359,14 @@ not in `default`), and gates `pub mod module;` on it.
 
 ## To revisit
 
-These were decided while modules were part of the core, and need a fresh look when modules come back:
+Questions to settle before modules are implemented:
 
-- **The game value as a module.** It was once stored as a module, with a blanket `impl<G: Game> Module for G`, so that
-  `borrow::<TicTacToe>()` found it like any other. The core now stores it in a field of its own, reached with
-  `game()` and `game_mut()`. Should `borrow::<G>()` find it too, with the feature on?
+- **The game value as a module.** The core stores the game value in a field of its own, reached with `game()` and
+  `game_mut()`. Should `borrow::<G>()` find it too, with the feature on, through a blanket `impl<G: Game> Module for G`?
 - **Mods with state.** A mod that [installs itself](./next_turn/plan/example.md#a-mod-that-overrides-behavior) into a
   game can't add fields to the game value, but with the feature it can insert a module of its own.
 - **Generic minigames.** A minigame written for any `G: Game` could keep its state in a module of its own, rather than
   needing a field in every game that uses it.
+- **The MSRV.** The trait upcasting above needs Rust 1.86, and the core only needs 1.85. Either the crate's
+  `rust-version` goes up to 1.86 when the feature lands, or the map stores modules as `Box<dyn Any>`, as the core
+  stores definitions, and `insert` records each module's `name()` beside it for diagnostics.

@@ -135,7 +135,7 @@ the game value, which the UI never gets.
 
 Because `phase::Next<P, G>` knows `P::Output` from the `Phase` impl, a hook written as an `async fn` only names the
 phase type and the game: `next: phase::Next<MovePhase, Rpg>`. In closures both are inferred. The game is there because
-a hook receives the `game::Ctx<G>`, with which a `GameOver` game can [end](./driving.md#ending-the-game). A hook meant
+a hook receives the `game::Ctx<G>`, with which it can [end the game](./driving.md#ending-the-game). A hook meant
 for any game (a mod's, say) is generic over it: `next: phase::Next<MovePhase, G>`, with `G: Game`. `AsyncFn` needs
 Rust 1.85.
 
@@ -252,8 +252,8 @@ around it and no `Cell` inside it.
 [handle](./events.md#handles). Definitions and chains only hold `Weak`s to it, so a hook whose handle has been dropped
 simply fails to upgrade, wherever it is referred to, and is skipped.
 
-The `Registry` stores definitions in a `HashMap` keyed by the **phase type** (`TypeId::of::<P>()`), as `Box<dyn
-game::AnyDef>`, which every definition implements. Dispatch downcasts to the concrete `Def<P, G>`, so the real `Phase`
+The `Registry` stores definitions in a `HashMap` keyed by the **phase type** (`TypeId::of::<P>()`), as `Box<dyn Any>`.
+Dispatch downcasts to the concrete `Def<P, G>`, so the real `Phase`
 and `Output` types appear throughout (see [Storing definitions](./host.md#storing-definitions)).
 
 <!--
@@ -340,9 +340,9 @@ impl<P: Phase, G: Game> Next<P, G> {
 
 `ctx.run(phase, body)`:
 1. Borrows the `Registry`'s `phases` map and looks up `TypeId::of::<P>()`.
-2. If there is a definition, calls `def.downcast_ref::<Def<P, G>>()` to get the `&Def<P, G>`, and **freezes a copy of
-   its list** (the `Vec` of `Weak`s, cloned into a boxed slice). With no definition, the list is empty. The map's borrow
-   ends here, before any hook runs.
+2. If there is a definition, calls `def.downcast_ref::<Def<P, G>>().unwrap()` to get the `&Def<P, G>`, and **freezes a
+   copy of its list** (the `Vec` of `Weak`s, cloned into a boxed slice). With no definition, the list is empty. The
+   map's borrow ends here, before any hook runs.
 3. Boxes the body, and puts both into a fresh `Chain`, wrapped in a `Next`.
 4. Calls `next.forward(ctx, phase)`, and returns what it returns.
 

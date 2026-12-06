@@ -217,7 +217,7 @@ its [handle](#handles). Definitions only hold `Weak`s to it, so a listener whose
 upgrade, and is skipped.
 
 The `Registry` stores definitions in a `HashMap` keyed by the **message type** (`TypeId::of::<E>()` or
-`TypeId::of::<R>()`), as `Box<dyn game::AnyDef>`, which every definition implements. Dispatch downcasts to the concrete
+`TypeId::of::<R>()`), as `Box<dyn Any>`. Dispatch downcasts to the concrete
 `Def<E, G>` / `Def<R, G>`, so the real `Event`, `Request`, and `Response` types appear throughout, and no message is
 ever boxed as `dyn Any` (see [Storing definitions](./host.md#storing-definitions)).
 
@@ -243,7 +243,7 @@ struct Listener<E: Event, G: Game> {
 
 /// A listener's callback, with the type of its closure erased. `Fn`, not `FnMut`, so that it can be called through the
 /// shared `Rc` its listener lives in; state it needs to change belongs in the UI's own state.
-type Callback<E, G> = dyn Fn(host::Ctx<'_, G>, &E, Resume<E>);
+type Callback<E, G> = dyn Fn(host::Ctx<'_, G>, &E, Resume<E, G>);
 
 // In `posturn::request` (all private except `Request` and `Resume`):
 
@@ -258,9 +258,7 @@ struct Handler<R: Request, G: Game> {
    callback: Box<Callback<R, G>>,
 }
 
-type Callback<R, G> = dyn Fn(host::Ctx<'_, G>, &R, Resume<R>);
-
-// Both `Def`s implement `game::AnyDef`; see "Storing definitions".
+type Callback<R, G> = dyn Fn(host::Ctx<'_, G>, &R, Resume<R, G>);
 ```
 <!-- SPDX-SnippetEnd -->
 

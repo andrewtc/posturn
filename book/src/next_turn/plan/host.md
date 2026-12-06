@@ -9,21 +9,20 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 **Decided:** all shared state lives in one [`Registry`](#inside-the-registry): the **game value**, a
 [definition](./events.md#definitions) for each event and request type (its UI listeners or handler), a
 [definition](./phases.md#definitions-and-dispatch) for each phase type (its sorted hooks), and the game's
-[status](./coroutines.md#the-games-status) (running, waiting for an event or a request, game over, or poisoned), with
-the game's outcome once it has called `game_over`. During setup it is edited directly through `&mut Registry`;
+[status](./coroutines.md#the-games-status) (not started, in progress, paused at an event, waiting for a request, over
+with what the game ended with, or poisoned). During setup it is edited directly through `&mut Registry`;
 afterwards it is moved into an `Rc` and reached through handles. None of these types is ever `Send` or `Sync`.
 
-**Decided:** `Registry` lives in `posturn::game`, with the [`Game` and `GameOver` traits](./games.md), the game's
-context `game::Ctx`, the registration [`Handle`](./events.md#handles), and the private
-[`AnyDef`](#storing-definitions) that every definition is stored as. `Host` and the host's context `host::Ctx` live in
-`posturn::host`. (The optional `posturn::module` is described in [Modules](../../modules.md).)
+**Decided:** `Registry` lives in `posturn::game`, with the [`Game` trait](./games.md), the game's context `game::Ctx`,
+and the registration [`Handle`](./events.md#handles). `Host` and the host's context `host::Ctx` live in `posturn::host`.
+(The optional `posturn::module` is described in [Modules](../../modules.md).)
 
 **Decided:** `Registry`, `game::Ctx`, `host::Ctx`, and `Host` are generic over the game type `G: Game`, so that each of
-them can hand out the [game value](./games.md#borrowing-the-game) as a `G`, `host.output()` returns the game's
-`G::Output`, and [`ctx.game_over(outcome)`](./driving.md#ending-the-game) exists only when `G: GameOver` and is checked
-at compile time. The message traits (`Event`, `Request`, `Phase`) and the resume handles are not. The definitions that
-hold listeners, handlers, and hooks are, privately, since every callback receives a `host::Ctx<'_, G>` or a
-`game::Ctx<G>`.
+them can hand out the [game value](./games.md#borrowing-the-game) as a `G`, and so that
+[`ctx.game_over(outcome)`](./driving.md#ending-the-game) and `host.outcome()` deal in the game's own `G::Outcome`,
+checked at compile time. So are the resume handles, which reach the `Registry`'s status. The message traits (`Event`,
+`Request`, `Phase`) are not. The definitions that hold listeners, handlers, and hooks are, privately, since every
+callback receives a `host::Ctx<'_, G>` or a `game::Ctx<G>`.
 
 | | `Registry<G>` | `game::Ctx<G>` | `host::Ctx<'a, G>` | `Host<G>` |
 | --- | --- | --- | --- | --- |
@@ -33,11 +32,9 @@ hold listeners, handlers, and hooks are, privately, since every callback receive
 | `Clone`? | no | no | yes (`Copy`) | no |
 | Borrows the [game value](./games.md#borrowing-the-game) | no: `set_up` has `&mut self` instead | `game()`, `game_mut()` | `game()` | `game()` |
 | Registers | hooks: `on_phase` (`&self`) | hooks: `on_phase` (`&self`) | nothing | listeners and handlers: `on_event`, `on_request` (`&self`) |
-| Hands over control | — | `emit(ev)`, `submit(req)`, `game_over(outcome)`[^outcome] (`&mut self`) | — | `step()` (`&mut self`) |
+| Hands over control | — | `emit(ev)`, `submit(req)`, `game_over(outcome)` (`&mut self`) | — | `step()` (`&mut self`) |
 | Runs phases | — | `run(phase, body)`, `next.forward(ctx, phase)` (`&mut self`) | — | — |
 
-[^outcome]: Only when `G` implements `GameOver`. A game that doesn't either returns its `Output` or never ends. See
-  [Ending the game](./driving.md#ending-the-game).
 
 ## `game::Ctx` and `host::Ctx<'a, G>`
 
@@ -109,8 +106,7 @@ it steps the game. **The borrow checker enforces both.**
 - A callback's `host::Ctx` is only lent for the call. When a callback runs, the game is parked at an `emit` or `submit`,
   both of which hold `&mut game::Ctx`, so the game holds no borrow of its own that `host_ctx.game()` could collide with.
 
-Prototypes confirmed that each of these violations is rejected (the hook case with a module borrow, which works the same
-way):
+Each of these violations is rejected:
 
 | Violation | Result |
 | --- | --- |
@@ -159,10 +155,9 @@ pub struct Ctx<'a, G: Game>(&'a Registry<G>);
 pub struct Host<G: Game> {
    registry: Rc<Registry<G>>,
    /// The game future. Dropped, leaving `None`, once the game is over.
-   play: Option<Pin<Box<dyn Future<Output = G::Output>>>>,
-   /// What the game future returned, if it has. Never filled for a game whose `Output` is `Infallible`.
-   output: Option<G::Output>,
-   // Poisoning and game over are recorded in the `Registry`'s status, not here; see "Driving the game".
+   play: Option<Pin<Box<dyn Future<Output = G::Outcome>>>>,
+   // Poisoning and game over, with what the game ended with, are recorded in the `Registry`'s status, not here; see
+   // "Driving the game".
 }
 ```
 <!-- SPDX-SnippetEnd -->
@@ -186,21 +181,17 @@ pub struct Registry<G: Game> {
    game: Option<RefCell<G>>,
 
    /// One `event::Def<E, G>` per event type, keyed by the event's type: `TypeId::of::<E>()`.
-   events: RefCell<HashMap<TypeId, Box<dyn AnyDef>>>,
+   events: RefCell<HashMap<TypeId, Box<dyn Any>>>,
 
    /// One `request::Def<R, G>` per request type, keyed by the request's type: `TypeId::of::<R>()`.
-   requests: RefCell<HashMap<TypeId, Box<dyn AnyDef>>>,
+   requests: RefCell<HashMap<TypeId, Box<dyn Any>>>,
 
    /// One `phase::Def<P, G>` per phase type, keyed by the phase's type: `TypeId::of::<P>()`.
-   phases: RefCell<HashMap<TypeId, Box<dyn AnyDef>>>,
+   phases: RefCell<HashMap<TypeId, Box<dyn Any>>>,
 
-   /// Running, waiting for an event or a request, over, or poisoned. Shared with the resume handles, which hold
-   /// `Weak`s to it. See "Under the hood".
-   status: Rc<RefCell<Status>>,
-
-   /// The game's `G::Outcome`, once `ctx.game_over(outcome)` has been called. Type-erased, because `G::Outcome` only
-   /// exists when `G: GameOver`; `Host::outcome` downcasts it. A `OnceCell`, so `outcome()` can return a plain `&`.
-   outcome: OnceCell<Box<dyn Any>>,
+   /// Not started, in progress, paused at an event, waiting for a request, over (with what the game ended with), or
+   /// poisoned. Shared with the resume handles, which hold `Weak`s to it. See "Under the hood".
+   status: Rc<RefCell<Status<G>>>,
 
    // With the `module` feature, one more field: see "Modules".
 }
@@ -209,14 +200,13 @@ pub struct Registry<G: Game> {
 
 Notes:
 
-- **Every definition map is a `HashMap<TypeId, Box<dyn AnyDef>>`.** Only the `Registry`'s own methods insert into
-  them, so each map only ever holds one kind of `Def`. Each value can be used through `AnyDef` without downcasting
-  (for example, `def.message_type()` in a panic message), and downcast to its concrete type after lookup (see
+- **Every definition map is a `HashMap<TypeId, Box<dyn Any>>`.** Only the `Registry`'s own methods insert into
+  them, so each map only ever holds one kind of `Def`, downcast to its concrete type after lookup (see
   [Storing definitions](#storing-definitions)). A definition is keyed by **the event, request, or phase type it is
   for** (`E`, `R`, or `P`), not by the `Def` type.
 - **What changes after setup:** the game value's contents, whenever the game writes to it; `events` and `requests`
   whenever the `Host` registers a listener or handler; `phases` whenever `Registry` or `game::Ctx` registers a hook; and
-  `status` whenever the game starts or stops waiting, or is poisoned.
+  `status` whenever the game starts, pauses or waits, continues, ends, or is poisoned.
 - **One `RefCell` per field.** `game` is borrowed by users, under [the borrowing rule](#the-borrowing-rule). The others
   are only borrowed by `posturn`, briefly, and none of them across an `.await` or a callback: dispatch borrows `events`,
   `requests`, or `phases` only long enough to copy a definition's list (or upgrade its handler), and registration only
@@ -227,43 +217,15 @@ Notes:
 
 ### Storing definitions
 
-**Decided: one `AnyDef` for the whole crate**, like [`Handle`](./events.md#handles), in `posturn::game`.
-`event::Def<E, G>`, `request::Def<R, G>`, and `phase::Def<P, G>` all implement it, so every definition fits in its map
-regardless of its type parameters:
+**Decided: definitions are stored as `Box<dyn Any>`.** `event::Def<E, G>`, `request::Def<R, G>`, and
+`phase::Def<P, G>` have different type parameters, so each map erases them, and `dyn Any` already provides the
+`downcast_ref` and `downcast_mut` that dispatch and registration need. Nothing else is ever done with an erased
+definition: every lookup happens in generic code that knows `E`, `R`, or `P`, and names it with
+`std::any::type_name` wherever a panic message needs it. So `posturn` defines no trait of its own for definitions.
 
-<!--
-SPDX-SnippetBegin
-SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
--->
-```rust,ignore
-// In `posturn::game`:
-
-/// Any definition: an `event::Def<E, G>`, a `request::Def<R, G>`, or a `phase::Def<P, G>`. What the `Registry`'s
-/// `events`, `requests`, and `phases` maps store.
-pub(crate) trait AnyDef: Any {
-   /// `std::any::type_name` of the event, request, or phase it is the definition for, for diagnostics.
-   fn message_type(&self) -> &'static str;
-}
-
-impl dyn AnyDef {
-   /// Downcasts to a concrete definition type, such as `event::Def<E, G>`. Inherent methods on the trait object (like
-   /// `downcast_ref` on `dyn Any`), because a generic method can't be called through a trait object. They panic if
-   /// this isn't a `D`, which can't happen for a definition looked up in the right map under its message's `TypeId`.
-   pub(crate) fn downcast_ref<D: AnyDef>(&self) -> &D;
-   pub(crate) fn downcast_mut<D: AnyDef>(&mut self) -> &mut D;
-}
-
-// In `posturn::event` (`request::Def<R, G>` and `phase::Def<P, G>` likewise):
-impl<E: Event, G: Game> game::AnyDef for Def<E, G> {
-   fn message_type(&self) -> &'static str { std::any::type_name::<E>() }
-}
-```
-<!-- SPDX-SnippetEnd -->
-
-Dispatch downcasts the `Box<dyn AnyDef>` to `&event::Def<E, G>` with `def.downcast_ref::<event::Def<E, G>>()`, to copy
-its list; registration downcasts it to `&mut event::Def<E, G>` with `def.downcast_mut::<event::Def<E, G>>()`, to insert
-into it. Both are built on trait upcasting to `&dyn Any` and `&mut dyn Any` (stable since Rust 1.86, the plan's MSRV).
-They always succeed because the `events` map only holds `event::Def`s for this game, keyed by `TypeId::of::<E>()`.
-After that, everything is fully typed: `emit` hands each listener an `&E`, `submit` returns an `R::Response`, and
-`phase::Next<P, G>::forward` takes a `P` and returns a `P::Output`, with no `Box<dyn Any>` in sight.
+Dispatch downcasts the `Box<dyn Any>` to `&event::Def<E, G>` with `def.downcast_ref::<event::Def<E, G>>().unwrap()`,
+to copy its list; registration downcasts it to `&mut event::Def<E, G>` with
+`def.downcast_mut::<event::Def<E, G>>().unwrap()`, to insert into it. The `unwrap` never fails, because the `events`
+map only holds `event::Def`s for this game, keyed by `TypeId::of::<E>()`. After that, everything is fully typed: `emit`
+hands each listener an `&E`, `submit` returns an `R::Response`, and `phase::Next<P, G>::forward` takes a `P` and
+returns a `P::Output`, and no message is ever boxed.

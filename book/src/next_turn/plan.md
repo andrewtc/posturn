@@ -13,9 +13,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 1. **A `Game` sets itself up, then plays.** Each game is a struct holding its state. Implementing the `Game` trait means
    registering the game's initial hooks in `set_up`, if it has any, and writing the game itself as an `async fn play`,
-   entirely by the user of the library, whose return type is the game's `Output`. The game value is then stored in the
-   `Registry`, so the game and the UI can both borrow it. A game that would rather end from anywhere (inside a hook,
-   say) never returns, and implements `GameOver` to call `ctx.game_over(outcome)` instead. `posturn` does not define
+   entirely by the user of the library, whose return type is the game's `Outcome`. The game value is then stored in the
+   `Registry`, so the game and the UI can both borrow it. A game can also end from anywhere (inside a hook, say) by
+   handing its `Outcome` to `ctx.game_over(outcome)`. `posturn` does not define
    what a game does; it only provides the machinery to run one. (See [Defining a game](./plan/games.md).)
 2. **One `Registry`, several views of it.** All shared state lives in a `Registry`, including the **game value**,
    which holds everything the game shares with the UI. The UI creates a `Host<G>` from a game `G`; the host runs the
@@ -33,13 +33,13 @@ SPDX-License-Identifier: CC-BY-SA-4.0
    yield to the host by themselves. (See [Phases and hooks](./plan/phases.md).)
 5. **The UI listens and answers.** The UI registers plain (non-`async`) callbacks on the `Host`: any number of
    listeners per event type with `on_event`, and one handler per request type with `on_request`. Each receives an
-   `event::Resume<E>` or `request::Resume<R>`, which keeps the game paused until the UI is ready to continue. (See
+   `event::Resume<E, G>` or `request::Resume<R, G>`, which keeps the game paused until the UI is ready to continue. (See
    [Handing control to the UI](./plan/ui_handlers.md).)
 
 For a map of every type and how they relate, see [How the pieces fit](./plan/types.md).
 
-**Modules**, which split the shared state into separately borrowed pieces, are deferred: they will come back as an
-optional `module` feature once everything above works without them. See [Modules](../modules.md).
+**Modules**, which split the shared state into separately borrowed pieces, are deferred: they are an optional `module`
+feature, implemented once everything above works without them. See [Modules](../modules.md).
 
 The rest of this chapter covers [driving the game](./plan/driving.md), the
 [coroutine machinery underneath](./plan/coroutines.md), a [worked example](./plan/example.md),
@@ -83,5 +83,4 @@ sequenceDiagram
   suspends, or while the UI steps the game, does not compile.
 - **No `unsafe`.** Shared state lives in `RefCell`s inside the `Rc`-shared `Registry`, so every borrow is checked: at
   compile time where possible, and at runtime otherwise.
-- **MSRV of Rust 1.86. Decided.** `AsyncFn` (async closures) and `Waker::noop()` need 1.85; trait upcasting
-  (`&dyn game::AnyDef` to `&dyn Any`, to downcast definitions) needs 1.86.
+- **MSRV of Rust 1.85. Decided.** `AsyncFn` (async closures) and `Waker::noop()` need it.
