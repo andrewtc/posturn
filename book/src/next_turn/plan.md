@@ -12,8 +12,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 `v0.4` replaces the `Play` trait, the old game-state `Host`, and the `genawaiter` dependency with these pieces:
 
 1. **A `Game` sets itself up, then plays.** Each game is a struct holding its state. Implementing the `Game` trait means
-   registering the game's initial hooks in `set_up`, if it has any, and writing the game itself as an `async fn play`,
-   entirely by the user of the library, whose return type is the game's `Outcome`. The game value is then stored in the
+   writing the game itself as an `async fn play`, entirely by the user of the library, whose return type is the game's
+   `Outcome`. Implementing `SetUp` registers the game's initial hooks, if it has any; a game whose setup can fail
+   implements `TrySetUp` instead, and the host application can handle the error. The game value is then stored in the
    `Registry`, so the game and the UI can both borrow it. A game can also end from anywhere (inside a hook, say) by
    handing its `Outcome` to `ctx.game_over(outcome)`. `posturn` does not define
    what a game does; it only provides the machinery to run one. (See [Defining a game](./plan/games.md).)

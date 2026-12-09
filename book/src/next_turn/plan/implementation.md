@@ -26,14 +26,17 @@ lint (the namesakes don't trigger it).
    no `Drop` impl; and **the three message traits:** `event::Event` (with its `Priority`),
    `request::Request` (with its `Response`, and no `Priority`), and `phase::Phase` (with its `Output` and `Priority`),
    each in its own file.
-3. **`posturn::game`, part 2** (`game.rs` and `game/registry.rs`): the `Game` trait (`type Outcome`, `set_up` with an
-   empty default body, and `async fn play(ctx)`, with `#[expect(async_fn_in_trait)]`), which replaces `Setup`
-   (`host/setup.rs` goes away). `Host`'s `Outcome` parameter becomes `Host<G: Game>`, and `Host::new` takes the game
-   value in place of a `Setup`. Then `Registry<G: Game>`, moved out of `posturn::module`, with the fields from [Inside
-   the `Registry`](./host.md#inside-the-registry): the game value, in `game: Option<RefCell<G>>` (`None` only while
-   `set_up` runs); three `HashMap`s keyed by `TypeId` (`events`, `requests`, and `phases`, each in a `RefCell`) holding
-   `Box<dyn Any>`; and the private `Status<G>` enum (`NotStarted`, `InProgress`, `Paused`, `Waiting`, `Over` with the
-   game's `G::Outcome`, `Poisoned`), in `status: Rc<RefCell<Status<G>>>`. Plus `on_phase` (`&self`, returning a handle).
+3. **`posturn::game`, part 2** (`game.rs` and `game/registry.rs`): the `Game` trait (`type Outcome`, and `async fn
+   play(ctx)`, with `#[expect(async_fn_in_trait)]`); the `SetUp: Game` trait (`set_up` with an empty default body) and
+   the `TrySetUp: Game` trait (`type Error: Debug`, and `try_set_up` returning `Result<(), Self::Error>`), with the
+   blanket `impl<G: TrySetUp> SetUp for G` that panics on failure, naming the game type and the error. Together they
+   replace `Setup` (`host/setup.rs` goes away). `Host`'s `Outcome` parameter becomes `Host<G: Game>`, and `Host::new`
+   takes the game value in place of a `Setup`. Then `Registry<G: Game>`, moved out of `posturn::module`, with the fields
+   from [Inside the `Registry`](./host.md#inside-the-registry): the game value, in `game: Option<RefCell<G>>` (`None`
+   only while `set_up` runs); three `HashMap`s keyed by `TypeId` (`events`, `requests`, and `phases`, each in a
+   `RefCell`) holding `Box<dyn Any>`; and the private `Status<G>` enum (`NotStarted`, `InProgress`, `Paused`, `Waiting`,
+   `Over` with the game's `G::Outcome`, `Poisoned`), in `status: Rc<RefCell<Status<G>>>`. Plus `on_phase` (`&self`,
+   returning a handle).
 4. **`posturn::game`, part 3** (`game/ctx.rs`): `game::Ctx<G: Game>`, the `Rc<Registry<G>>` newtype that replaces
    `module::CtxMut`, with `emit`, `submit`, `run`, `game_over` (taking a `G::Outcome`, returning `!`), `on_phase`,
    `game()` and `game_mut()` (borrowing the `Registry`'s game cell), and a `pub(crate)` `host_ctx()` for callbacks. Not
@@ -74,8 +77,9 @@ lint (the namesakes don't trigger it).
    - `game::Ctx::submit`, which panics if there is no live handler, and otherwise sets `Waiting`, calls the
      handler, and waits for the slot to be filled.
 9. **`posturn::host`, part 2** (`host.rs`): `Host<G: Game>` with:
-   - `new(game: G)`: runs `set_up` on a fresh `Registry`, moves the game value into it and it into an `Rc`, creates
-     the `game::Ctx`, and boxes `G::play(ctx)`;
+   - `new(game: G)`, for `G: SetUp`: runs `set_up` on a fresh `Registry`, moves the game value into it and it into an
+     `Rc`, creates the `game::Ctx`, and boxes `G::play(ctx)`;
+   - `try_new(game: G)`, for `G: TrySetUp`: the same, but runs `try_set_up`, and returns its error if it fails;
    - `game()`, borrowing the `Registry`'s game cell (there is no `game_mut()`);
    - `on_event` and `on_request` (`&self`): box callbacks, insert them into their definitions (creating the
      definition if needed), and return handles;
@@ -120,7 +124,9 @@ lint (the namesakes don't trigger it).
    - The game value: what `set_up` leaves in it is there for `play`; `ctx.game_mut()` changes are seen by
      `host.game()` and by `ctx.game()` in a listener or handler; it is still readable after the game ends; two
      overlapping borrows of it, one of them mutable, panic.
-   - A game that leaves out `set_up` gets the default, which registers nothing.
+   - A game with an empty `impl SetUp` gets the default `set_up`, which registers nothing.
+   - A `TrySetUp` game: `Host::try_new` returns the error when `try_set_up` fails, and a `Host` when it succeeds;
+     `Host::new` panics on the same failure, with a message naming the game type and the error.
    - A game whose `play` returns: `step()` returns `Poll::Ready(())` in the step it returns, `is_game_over()`
      is `true`, `outcome()` returns the value, and the game value can still be read.
    - A game that both returns and calls `game_over` reports either outcome through `outcome()`.

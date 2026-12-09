@@ -101,7 +101,8 @@ type too. A listener or handler closure has it inferred; UI code that stores a r
 
 **Who changes it:**
 
-- `Host::new` sets `NotStarted`, and the first `step()` sets `InProgress`. Nothing sets `NotStarted` again.
+- `Host::new` (or `Host::try_new`) sets `NotStarted`, and the first `step()` sets `InProgress`. Nothing sets
+  `NotStarted` again.
 - `emit` sets `Paused`, and each `event::Resume` counts `outstanding` down when it is dropped. The last one sets
   `InProgress`.
 - `submit` sets `Waiting`, and `request::Resume::with` sets `InProgress`.

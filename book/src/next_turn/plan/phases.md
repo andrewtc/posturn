@@ -103,7 +103,7 @@ SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
 SPDX-License-Identifier: MIT
 -->
 ```rust,ignore
-// In `impl Game for Rpg`:
+// In `impl SetUp for Rpg`:
 fn set_up(&mut self, registry: &mut Registry<Self>) {
    // The game's own rules. The game value lives as long as the game, so the handle it keeps keeps the hook registered
    // for good.
