@@ -94,6 +94,10 @@ impl Rpg {
 impl Game for Rpg {
    type Outcome = Infallible;
 
+   // `play`: see "The game", below.
+}
+
+impl SetUp for Rpg {
    fn set_up(&mut self, registry: &mut Registry<Self>) {
       // Hook our own move phase, so that mods (at a higher priority) can wrap or override it. It's part of the rules
       // for the whole game, so the game value (which lives as long as the game) keeps its handle.
@@ -103,8 +107,6 @@ impl Game for Rpg {
          self.handles.extend(game_mod.install(registry));
       }
    }
-
-   // `play`: see "The game", below.
 }
 ```
 <!-- SPDX-SnippetEnd -->

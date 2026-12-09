@@ -79,9 +79,9 @@ the game it needs, such as `&G` or `&Board`, which any of them can lend it for t
 
 ### Who can create what
 
-Only `posturn` creates a `host::Ctx`, when it calls a listener or handler. **Only `Host::new` creates a `game::Ctx`**,
-and only one. If any `&Registry` could produce a `game::Ctx`, there could be two of them, and the compile-time borrowing
-rule below would no longer hold.
+Only `posturn` creates a `host::Ctx`, when it calls a listener or handler. **Only `Host::new` (or `Host::try_new`)
+creates a `game::Ctx`**, and only one. If any `&Registry` could produce a `game::Ctx`, there could be two of them, and
+the compile-time borrowing rule below would no longer hold.
 
 ### The UI only reads
 
@@ -99,8 +99,8 @@ it steps the game. **The borrow checker enforces both.**
 - `game()` and `game_mut()` take `&self`, on every type.
 - On the game side, everything that can suspend takes `&mut game::Ctx`: `ctx.emit(..)` and `ctx.submit(..)` directly,
   and `ctx.run(..)` and `next.forward(ctx, ..)` through the hooks and bodies they call. A `Ref`/`RefMut` still alive at
-  one of those is a compile error. Because `game::Ctx` is not `Clone` and only `Host::new` creates one, there is no
-  second handle to borrow from instead.
+  one of those is a compile error. Because `game::Ctx` is not `Clone` and only `Host::new` (or `try_new`) creates one,
+  there is no second handle to borrow from instead.
 - On the UI side, `host.step()` takes `&mut self`, so a `Ref` from `host.game()` that is still alive at the next
   `step()` is a compile error.
 - A callback's `host::Ctx` is only lent for the call. When a callback runs, the game is parked at an `emit` or `submit`,
@@ -144,7 +144,7 @@ SPDX-License-Identifier: MIT
 ```rust,ignore
 // In `posturn::game`:
 
-/// The game's handle. Not `Clone`; only `Host::new` creates one.
+/// The game's handle. Not `Clone`; only `Host::new` and `Host::try_new` create one.
 pub struct Ctx<G: Game>(Rc<Registry<G>>);
 
 // In `posturn::host`:
@@ -162,7 +162,7 @@ pub struct Host<G: Game> {
 ```
 <!-- SPDX-SnippetEnd -->
 
-`Host::new` creates a `Registry` by value, lets the [`Game`](./games.md) register its hooks through `&mut Registry`,
+`Host::new` creates a `Registry` by value, lets the game [set itself up](./games.md#setting-up) through `&mut Registry`,
 moves the game value into it, and then moves the `Registry` into an `Rc`. From then on, no one can get a
 `&mut Registry` out of the shared `Rc`, and the compiler enforces it. Hooks, listeners, and handlers can still be
 registered: registering one takes only `&self`, so `game::Ctx` and `Host` can keep registering them for the rest of the
