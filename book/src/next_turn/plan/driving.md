@@ -12,7 +12,7 @@ no-op waker.
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // Creating the host runs `set_up`, but doesn't call `play` until the first `step()`.
@@ -72,7 +72,7 @@ panic (say, to show a "game over" or crash screen from the same place it steps) 
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `posturn::host`:
@@ -146,7 +146,7 @@ Either way, `host.outcome()` reads it afterwards. A game whose `Outcome` is `Inf
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 impl<G: Game> game::Ctx<G> {

@@ -28,7 +28,7 @@ Nothing stops a game from holding a borrow across a yield:
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 let mut game = ctx.host.borrow_game_mut();

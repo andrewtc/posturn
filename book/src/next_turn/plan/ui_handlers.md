@@ -23,7 +23,7 @@ log. Callbacks for events are **listeners**; the callback for a request is its *
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 let mut host = Host::new(Rpg::from_save(&save)); // Host<Rpg>
@@ -152,7 +152,7 @@ it presents, and switching screens drops the old one, unregistering everything i
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// Presents the battle for as long as it's open.
@@ -199,7 +199,7 @@ the resume handles to set it back to `InProgress`:
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 impl<G: Game> game::Ctx<G> {

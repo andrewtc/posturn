@@ -22,9 +22,15 @@ To run the example:
 1. Open a command prompt
 2. Navigate to the `posturn` root
 3. Run the following command:
+   <!--
+   SPDX-SnippetBegin
+   SPDX-SnippetCopyrightText: 2024 Andrew T. Christensen <andrew@andrewtc.com>
+   SPDX-License-Identifier: MIT OR Apache-2.0
+   -->
    ```ps1
    cargo run --example tui
    ```
+   <!-- SPDX-SnippetEnd -->
 
 ## Controls
 |Key|Function|

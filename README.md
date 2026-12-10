@@ -33,16 +33,28 @@ For a complete game built with `posturn`, see [`examples/tui`](/examples/tui/REA
 ## 📃 Usage
 To use `posturn`, simply add this to your `Cargo.toml`:
 
+<!--
+SPDX-SnippetBegin
+SPDX-SnippetCopyrightText: 2024 Andrew T. Christensen <andrew@andrewtc.com>
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
 ```toml
 [dependencies]
 posturn = "0.3.0"
 ```
+<!-- SPDX-SnippetEnd -->
 
 Alternatively, run the following from your crate root:
 
+<!--
+SPDX-SnippetBegin
+SPDX-SnippetCopyrightText: 2024 Andrew T. Christensen <andrew@andrewtc.com>
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
 ```ps1
 cargo add posturn@0.3.0
 ```
+<!-- SPDX-SnippetEnd -->
 
 ## ⚠️ Compatibility
 This crate currently depends on [`genawaiter`](https://docs.rs/genawaiter/latest/genawaiter/) to provide a **stable**

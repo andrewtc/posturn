@@ -15,7 +15,7 @@ For a framework that is all about event processing, the main game loop in `v0.3`
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,no_run
 extern crate posturn;
