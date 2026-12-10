@@ -11,7 +11,7 @@ You can imagine that a very small game like `TicTacToe` would have very simple i
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust
 /// The player input for our TicTacToe game.
@@ -39,7 +39,7 @@ When we are battling enemies, an action like "rest" may not even make sense. Whi
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust
 # use std::time::Duration;
@@ -96,7 +96,7 @@ Our `Input` structure is already complex, with multiple levels of nesting, and w
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 # extern crate posturn;

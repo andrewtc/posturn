@@ -14,7 +14,7 @@ compiling code yet.
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 pub enum PartyInput {
@@ -56,7 +56,7 @@ private to the `rpg` crate.
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// Everything needed to start (or resume) a playthrough, and everything the UI may look at.
@@ -94,6 +94,10 @@ impl Rpg {
 impl Game for Rpg {
    type Outcome = Infallible;
 
+   // `play`: see "The game", below.
+}
+
+impl SetUp for Rpg {
    fn set_up(&mut self, registry: &mut Registry<Self>) {
       // Hook our own move phase, so that mods (at a higher priority) can wrap or override it. It's part of the rules
       // for the whole game, so the game value (which lives as long as the game) keeps its handle.
@@ -103,8 +107,6 @@ impl Game for Rpg {
          self.handles.extend(game_mod.install(registry));
       }
    }
-
-   // `play`: see "The game", below.
 }
 ```
 <!-- SPDX-SnippetEnd -->
@@ -114,7 +116,7 @@ impl Game for Rpg {
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `impl Game for Rpg`, continued. From here on, the game value is reached with `ctx.game()` and `ctx.game_mut()`.
@@ -178,7 +180,7 @@ an emit while `rpg` is still in use would not compile, and neither would an `if 
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 let ui = Rc::new(RefCell::new(Ui::new()));
@@ -244,7 +246,7 @@ questions](./open_questions.md).)
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In the `rpg` crate:

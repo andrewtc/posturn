@@ -27,7 +27,7 @@ By convention, the examples in this plan name phase types with a `Phase` suffix 
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// Declares a type as a phase: a section of game code that hooks can override.
@@ -58,7 +58,7 @@ function or async closure:
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 impl<G: Game> game::Ctx<G> {
@@ -100,10 +100,10 @@ rest of the chain, and returns the phase's `Output`. Hooks are registered with a
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
-// In `impl Game for Rpg`:
+// In `impl SetUp for Rpg`:
 fn set_up(&mut self, registry: &mut Registry<Self>) {
    // The game's own rules. The game value lives as long as the game, so the handle it keeps keeps the hook registered
    // for good.
@@ -166,7 +166,7 @@ phase whose body submits it:
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// The party decides what to do next. By default, the player is asked.
@@ -202,7 +202,7 @@ an enum orders its variants by declaration, so the variant declared last runs fi
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// Who sees a phase first: mods, then the game's own rules, then the body.
@@ -252,14 +252,15 @@ around it and no `Cell` inside it.
 [handle](./events.md#handles). Definitions and chains only hold `Weak`s to it, so a hook whose handle has been dropped
 simply fails to upgrade, wherever it is referred to, and is skipped.
 
-The `Registry` stores definitions in a `HashMap` keyed by the **phase type** (`TypeId::of::<P>()`), as `Box<dyn Any>`.
+The `Registry` stores definitions in one `HashMap`, `defs_by_type`, keyed by the **definition's own type**
+(`TypeId::of::<Def<P, G>>()`), as `Box<dyn Any>`.
 Dispatch downcasts to the concrete `Def<P, G>`, so the real `Phase`
 and `Output` types appear throughout (see [Storing definitions](./host.md#storing-definitions)).
 
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `posturn::phase` (all private except `Phase` and `Next`):
@@ -339,7 +340,7 @@ impl<P: Phase, G: Game> Next<P, G> {
 ### Dispatch
 
 `ctx.run(phase, body)`:
-1. Borrows the `Registry`'s `phases` map and looks up `TypeId::of::<P>()`.
+1. Borrows the `Registry`'s `defs_by_type` and looks up `TypeId::of::<Def<P, G>>()`.
 2. If there is a definition, calls `def.downcast_ref::<Def<P, G>>().unwrap()` to get the `&Def<P, G>`, and **freezes a
    copy of its list** (the `Vec` of `Weak`s, cloned into a boxed slice). With no definition, the list is empty. The
    map's borrow ends here, before any hook runs.
@@ -432,13 +433,13 @@ follows:
 ### Registration
 
 `Registry::on_phase` and `game::Ctx::on_phase` box the user's `AsyncFn` as a `Box<dyn Callback<P, G>>`. Then each
-borrows the `phases` map mutably, gets or creates `P`'s definition, downcasts it with `downcast_mut::<Def<P, G>>()`, and
+borrows `defs_by_type` mutably, gets or creates `P`'s definition, downcasts it with `downcast_mut::<Def<P, G>>()`, and
 inserts the new hook:
 
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 impl<P: Phase, G: Game> Def<P, G> {
@@ -463,5 +464,5 @@ impl<P: Phase, G: Game> Def<P, G> {
 
 Dropping the [handle](./events.md#handles) is all that unregistering takes. Its hook's `Weak` stays in the
 definition until the next registration for the same phase type prunes it; until then, dispatch skips it. Nothing
-borrows the `phases` map across an `.await` or a hook call, so registering from inside a hook can never find it
+borrows `defs_by_type` across an `.await` or a hook call, so registering from inside a hook can never find it
 borrowed.

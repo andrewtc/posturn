@@ -8,8 +8,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Decided:** `Play` is replaced by a much smaller trait, `Game`. A type implementing `Game` holds the game's state
 (board, players, turn...), starting with everything needed to start one game, and _is_ the game as far as `posturn` is
-concerned: `Host<TicTacToe>` hosts a `TicTacToe`. It has two methods: `set_up`, optional, registers the game's initial
-hooks, and `play`, an `async fn`, is the game itself, which `posturn` runs. What the game ends with is its `Outcome`.
+concerned: `Host<TicTacToe>` hosts a `TicTacToe`. It has one method, `play`, an `async fn`: the game itself, which
+`posturn` runs. What the game ends with is its `Outcome`. Every game also [sets itself up](#setting-up) before playing,
+by implementing `SetUp`, or `TrySetUp` if setting up can fail.
 After setup, the game value is [shared](#borrowing-the-game): the game borrows it (mutably) through its `game::Ctx`, and
 the host application (immutably) through the `Host` and its callbacks.
 
@@ -19,22 +20,19 @@ A game ends by returning its `Outcome` from `play`, or from anywhere it has a `g
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `posturn::game`, and re-exported from the crate root and the prelude:
 
-/// A game that `posturn` can host: its state, how to set it up, and how to play it.
+/// A game that `posturn` can host: its state, and how to play it. How to set it up is `SetUp` or `TrySetUp`.
 #[expect(async_fn_in_trait)] // `posturn` is single-threaded: no caller needs `play`'s future to be `Send`.
 pub trait Game: Sized + 'static {
    /// What the game ends with: what `play` returns, and what `ctx.game_over(outcome)` takes. `Infallible` for a game
    /// that never ends.
    type Outcome: 'static;
 
-   /// Registers the game's initial hooks. Called once, by `Host::new`, before `play`. Does nothing by default.
-   fn set_up(&mut self, registry: &mut Registry<Self>) {}
-
-   /// The game itself. Called once, after `set_up`, with the game's one and only `game::Ctx`; nothing runs until the
+   /// The game itself. Called once, after setting up, with the game's one and only `game::Ctx`; nothing runs until the
    /// first `step()`. Takes no `self`: the game value is in the `Registry` by then, reached with `ctx.game()` and
    /// `ctx.game_mut()`.
    async fn play(ctx: game::Ctx<Self>) -> Self::Outcome;
@@ -47,7 +45,7 @@ The intended usage is one game type per game, holding its state:
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 pub mod tic_tac_toe {
@@ -77,8 +75,6 @@ pub mod tic_tac_toe {
    impl Game for TicTacToe {
       type Outcome = Outcome;
 
-      // No hooks to register, so `set_up` is left out.
-
       async fn play(mut ctx: game::Ctx<Self>) -> Outcome {
          while !ctx.game().board.is_full() {
             // Each borrow of the game ends with its statement, before the next suspension.
@@ -96,6 +92,8 @@ pub mod tic_tac_toe {
          Outcome::Draw
       }
    }
+
+   impl SetUp for TicTacToe {} // No hooks to register.
 }
 
 let mut host = Host::new(TicTacToe::new(3, Player::X)); // Host<TicTacToe>
@@ -143,9 +141,77 @@ a function's return type needs `never_type`; neither is stable. So a game that n
 that never returns can still be an `async fn` returning `!`. Once both features are stable, `Outcome` can default to
 `!`.
 
+## Setting up
+
+**Decided:** setting up is a trait of its own, `SetUp`, and a game whose setup can fail implements `TrySetUp` instead.
+Every `TrySetUp` game is also a `SetUp` game, through a blanket impl that panics on failure. `Host::new` requires
+`SetUp`, and `Host::try_new` requires `TrySetUp`, so every game implements one of the two. A game with nothing to set
+up writes `impl SetUp for MyGame {}`, and gets the default, which does nothing.
+
+<!--
+SPDX-SnippetBegin
+SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+```rust,ignore
+// In `posturn::game`, and re-exported from the crate root and the prelude:
+
+/// A game that sets itself up before playing, and always succeeds. What `Host::new` requires.
+pub trait SetUp: Game {
+   /// Registers the game's initial hooks. Called once, by `Host::new`, before `play`. Does nothing by default.
+   fn set_up(&mut self, _registry: &mut Registry<Self>) {}
+}
+
+/// A game whose setup can fail (loading its data, say). What `Host::try_new` requires.
+pub trait TrySetUp: SetUp {
+   /// Why setting up failed. `Debug`, so that `set_up` can include it in its panic message.
+   type Error: Debug + 'static;
+
+   /// Registers the game's initial hooks, or fails. Called once, by `Host::try_new` (or by `Host::new`, through
+   /// `set_up`), before `play`.
+   fn try_set_up(&mut self, registry: &mut Registry<Self>) -> Result<(), Self::Error>;
+}
+
+/// A game that can fail to set up can still be passed to `Host::new`, which panics if it does.
+impl<G: TrySetUp> SetUp for G {
+   fn set_up(&mut self, registry: &mut Registry<Self>) {
+      self.try_set_up(registry)
+         .unwrap_or_else(|error| panic!("Failed to set up '{}' game: {error:?}", type_name::<G>()));
+   }
+}
+
+// In `posturn::host`:
+
+impl<G: SetUp> Host<G> {
+   /// Sets up the game, panicking if that fails, and hosts it.
+   pub fn new(game: G) -> Self;
+}
+
+impl<G: TrySetUp> Host<G> {
+   /// Sets up the game and hosts it, or returns why setting up failed. On failure, the game value is dropped, and
+   /// with it the handles of any hooks it registered.
+   pub fn try_new(game: G) -> Result<Self, G::Error>;
+}
+```
+<!-- SPDX-SnippetEnd -->
+
+- **Setup can't be skipped by mistake.** `Host::new` can't tell by itself whether a game implements `SetUp` (that
+  would need specialization), so it requires it. A constructor that accepted any `Game` would silently skip the setup
+  of a game that has one.
+- **One way to set up per game.** A game that implements both `SetUp` and `TrySetUp` conflicts with the blanket impl
+  (`E0119`). A game's own crate can still implement `SetUp` for its own type, since the orphan rules guarantee that
+  no other crate can implement `TrySetUp` for it.
+- **`TrySetUp` requires `SetUp`,** which the blanket impl provides, so a game only ever implements one of the two.
+  The cycle is fine for the trait solver, and code generic over `G: TrySetUp` can call `set_up` as well as
+  `try_set_up`.
+- **Whether setup can fail is the game's choice.** A game whose setup always succeeds implements `SetUp`, with no
+  `Result` to unwrap. One that can fail implements `TrySetUp`: `Host::try_new` hands the error to the host
+  application, which can show it and carry on, and `Host::new` panics with a message naming the game type and the
+  error.
+
 ## What `Host::new` does
 
-`Host::new<G: Game>(game: G) -> Host<G>`:
+`Host::new<G: SetUp>(game: G) -> Host<G>`:
 
 1. Creates an empty `Registry<G>` by value.
 2. Calls `game.set_up(&mut registry)`. The game registers its initial hooks, and can keep their handles in its own
@@ -157,10 +223,14 @@ that never returns can still be an `async fn` returning `!`. Once both features 
 6. Calls `G::play` with it, and pins and boxes the future inside the `Host`. Nothing is polled until the first
    [`step()`](./driving.md).
 
+`Host::try_new` does the same, but calls `game.try_set_up(&mut registry)` in step 2, and returns its error, if any,
+before going on. Steps 3 to 6 are shared, in a private `Host::from_raw_parts(game, registry)` that both constructors
+call.
+
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `Host::new`:
@@ -182,7 +252,7 @@ under [the borrowing rule](./host.md#the-borrowing-rule):
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 impl<G: Game> game::Ctx<G> {
@@ -231,7 +301,7 @@ optional `module` feature, it also inserts the game's [modules](../../modules.md
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 impl<G: Game> Registry<G> {
@@ -251,13 +321,13 @@ registers them on the `Host` ([Handing control to the UI](./ui_handlers.md)).
 `set_up` only _borrows_ the `Registry`, and the game is `'static`, so it can't keep the borrow in one of its fields for
 `play` to use; trying to fails to compile with "lifetime may not live long enough".
 
-## Why two methods?
+## Why set up separately?
 
-**Decided:** setting up and playing are separate methods, called in that order. `set_up` runs while the game is still
-a plain value, before anything else can see it, and `play` once it is shared. `play` needs a `game::Ctx`, which can't
-exist until the game value is in the `Registry`, so `Host::new` creates it in between, exactly once. Whatever `set_up`
-leaves in the game's fields is there for `play`, through `ctx.game()`. A game with no hooks to register up front leaves
-`set_up` out, and gets the default, which does nothing.
+**Decided:** setting up and playing are separate methods, called in that order, on separate traits. `set_up` runs while
+the game is still a plain value, before anything else can see it, and `play` once it is shared. `play` needs a
+`game::Ctx`, which can't exist until the game value is in the `Registry`, so `Host::new` creates it in between, exactly
+once. Whatever `set_up` leaves in the game's fields is there for `play`, through `ctx.game()`. A game with no hooks to
+register up front implements `SetUp` with an empty body.
 
 **`play` is an `async fn` in a trait** (stable since Rust 1.75). The `async_fn_in_trait` lint warns that callers can't
 require its future to be `Send`; `posturn` never needs that, so the trait silences the lint where it is defined, and
@@ -285,4 +355,5 @@ implementors see nothing.
 - **A game can't wrap another game.** `Registry<Wrapper<G>>` isn't a `Registry<G>`, so a wrapper's `set_up` can't
   hand its registry to the game it wraps. A game that accepts mods installs them itself; see [A mod that overrides
   behavior](./example.md#a-mod-that-overrides-behavior) and [Open questions](./open_questions.md).
-- **To start a new game, create a new `Host`** with `Host::new(game)` and a fresh game value.
+- **To start a new game, create a new `Host`** with `Host::new(game)` (or `Host::try_new(game)`) and a fresh game
+  value.

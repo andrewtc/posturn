@@ -24,7 +24,7 @@ it continue (for example, once the UI has finished animating it), and returns no
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// Declares a type as an event that the game can emit.
@@ -53,7 +53,7 @@ A request type implements `Request`, whose associated `Response` is what the gam
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 pub trait Request: 'static {
@@ -107,7 +107,7 @@ declaration, so the variant declared last runs first:
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// Who sees an event first: the message log, then the HUD, then the map view.
@@ -153,7 +153,7 @@ registration lasts exactly as long as whoever owns its handle.
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In the RPG's game value, `Rpg` (see "Example: an RPG"):
@@ -216,15 +216,16 @@ All of them are generic over the game type `G` too, because every callback recei
 its [handle](#handles). Definitions only hold `Weak`s to it, so a listener whose handle has been dropped simply fails to
 upgrade, and is skipped.
 
-The `Registry` stores definitions in a `HashMap` keyed by the **message type** (`TypeId::of::<E>()` or
-`TypeId::of::<R>()`), as `Box<dyn Any>`. Dispatch downcasts to the concrete
+The `Registry` stores every definition in one `HashMap`, `defs_by_type`, keyed by the **definition's own type**
+(`TypeId::of::<event::Def<E, G>>()` or `TypeId::of::<request::Def<R, G>>()`), as `Box<dyn Any>`. Dispatch downcasts
+to the concrete
 `Def<E, G>` / `Def<R, G>`, so the real `Event`, `Request`, and `Response` types appear throughout, and no message is
 ever boxed as `dyn Any` (see [Storing definitions](./host.md#storing-definitions)).
 
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `posturn::event` (all private except `Event` and `Resume`):
@@ -264,15 +265,15 @@ type Callback<R, G> = dyn Fn(host::Ctx<'_, G>, &R, Resume<R, G>);
 
 ### Registration
 
-`Host::on_event` boxes the host application's callback, then borrows the `events` map mutably, gets or creates `E`'s
+`Host::on_event` boxes the host application's callback, then borrows `defs_by_type` mutably, gets or creates `E`'s
 definition, downcasts it with `downcast_mut::<event::Def<E, G>>()`, and inserts the new listener. `Host::on_request`
-does the same with the `requests` map, but **panics if the request already has a live handler**, naming the request
+does the same for `R`, but **panics if the request already has a live handler**, naming the request
 type:
 
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 impl<E: Event, G: Game> event::Def<E, G> {
@@ -321,7 +322,7 @@ the API smaller and lets one `Vec<Handle>` hold handles of every kind.
 `Handle` needs no `Drop` impl: dropping its `Rc` is all that unregistering takes. An event listener's `Weak` stays in
 the definition until the next registration for the same event type prunes it; until then, dispatch skips it. A dead
 request handler's `Weak` simply stops upgrading, which is what lets the next `on_request` take its place. Nothing
-borrows the `events` or `requests` map across an `.await` or a callback, so dropping handles from inside a callback, or
+borrows `defs_by_type` across an `.await` or a callback, so dropping handles from inside a callback, or
 registering from the UI between steps, can never find one borrowed.
 
 How the game hands an event or request to these listeners and handlers, and waits for them, is covered in [Handing
