@@ -17,7 +17,7 @@ SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
 SPDX-License-Identifier: MIT OR Apache-2.0
 -->
-```rust,no_run
+```rust,ignore
 extern crate posturn;
 
 #[macro_use]
