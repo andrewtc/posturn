@@ -14,7 +14,7 @@ compiling code yet.
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 pub enum PartyInput {
@@ -56,7 +56,7 @@ private to the `rpg` crate.
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// Everything needed to start (or resume) a playthrough, and everything the UI may look at.
@@ -116,7 +116,7 @@ impl SetUp for Rpg {
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `impl Game for Rpg`, continued. From here on, the game value is reached with `ctx.game()` and `ctx.game_mut()`.
@@ -180,7 +180,7 @@ an emit while `rpg` is still in use would not compile, and neither would an `if 
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 let ui = Rc::new(RefCell::new(Ui::new()));
@@ -246,7 +246,7 @@ questions](./open_questions.md).)
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In the `rpg` crate:

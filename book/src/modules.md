@@ -51,7 +51,7 @@ This builds on the work-in-progress `module` patch:
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// A piece of composable game state, published so that the host application can inspect it.
@@ -79,7 +79,7 @@ impl Module for OverworldModule {}
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 impl<G: Game> Registry<G> {
@@ -112,7 +112,7 @@ Because the module map never changes after setup, borrowing a module returns a `
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `posturn::module`:
@@ -138,7 +138,7 @@ pub trait BorrowMut: Borrow {
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 let overworld = ctx.borrow::<OverworldModule>();      // Ref<'_, OverworldModule>
@@ -249,7 +249,7 @@ Modules live exactly as long as the game, so they are a natural home for [handle
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// The party's status effects. Each effect owns the handles of the hooks that implement it.
@@ -280,7 +280,7 @@ With the feature enabled, the `Registry` has one more field:
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `posturn::game`:
@@ -304,7 +304,7 @@ pub(crate) struct Map(HashMap<TypeId, Box<RefCell<dyn Module>>>);
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // Registry::insert (setup only):

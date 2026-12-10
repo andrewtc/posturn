@@ -24,7 +24,7 @@ it continue (for example, once the UI has finished animating it), and returns no
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// Declares a type as an event that the game can emit.
@@ -53,7 +53,7 @@ A request type implements `Request`, whose associated `Response` is what the gam
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 pub trait Request: 'static {
@@ -107,7 +107,7 @@ declaration, so the variant declared last runs first:
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// Who sees an event first: the message log, then the HUD, then the map view.
@@ -153,7 +153,7 @@ registration lasts exactly as long as whoever owns its handle.
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In the RPG's game value, `Rpg` (see "Example: an RPG"):
@@ -225,7 +225,7 @@ ever boxed as `dyn Any` (see [Storing definitions](./host.md#storing-definitions
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `posturn::event` (all private except `Event` and `Resume`):
@@ -273,7 +273,7 @@ type:
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 impl<E: Event, G: Game> event::Def<E, G> {

@@ -27,7 +27,7 @@ By convention, the examples in this plan name phase types with a `Phase` suffix 
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// Declares a type as a phase: a section of game code that hooks can override.
@@ -58,7 +58,7 @@ function or async closure:
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 impl<G: Game> game::Ctx<G> {
@@ -100,7 +100,7 @@ rest of the chain, and returns the phase's `Output`. Hooks are registered with a
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `impl SetUp for Rpg`:
@@ -166,7 +166,7 @@ phase whose body submits it:
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// The party decides what to do next. By default, the player is asked.
@@ -202,7 +202,7 @@ an enum orders its variants by declaration, so the variant declared last runs fi
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// Who sees a phase first: mods, then the game's own rules, then the body.
@@ -260,7 +260,7 @@ and `Output` types appear throughout (see [Storing definitions](./host.md#storin
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `posturn::phase` (all private except `Phase` and `Next`):
@@ -439,7 +439,7 @@ inserts the new hook:
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 impl<P: Phase, G: Game> Def<P, G> {

@@ -43,7 +43,7 @@ or handler alive. A resume handle keeps the _game_ waiting.)
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `posturn::game`:
@@ -152,7 +152,7 @@ An event carries no value; the only question is whether every listener is done w
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// `posturn::event::Resume`. Handed to each listener registered with `Host::on_event`. Has no methods: dropping it
@@ -257,7 +257,7 @@ creates and shares with the `request::Resume`: the status only says whether to p
 <!--
 SPDX-SnippetBegin
 SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// `posturn::request::Resume`. Handed to the handler registered with `Host::on_request`.
