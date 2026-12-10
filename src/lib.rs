@@ -8,7 +8,6 @@ use std::pin::Pin;
 pub mod event;
 pub mod game;
 pub mod host;
-pub mod module;
 pub mod phase;
 pub mod request;
 

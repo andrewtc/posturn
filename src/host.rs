@@ -2,18 +2,12 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-mod setup;
-
-#[cfg(test)]
-mod tests;
-
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
-pub use setup::*;
-use crate::module::{self, private, CtxMut, Registry};
+use crate::game::{Ctx, Game, Registry, SetUp, TrySetUp};
 
 /// Error returned by [`Host::try_advance`] .
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -38,49 +32,69 @@ impl fmt::Display for AdvanceError {
 }
 
 /// Wrapper for a game `async fn`. Allows advancing the game as well as borrowing [`Module`] data.
-pub struct Host<Outcome> {
-    registry: Rc<Registry>,
-    game: Option<Pin<Box<dyn Future<Output = Outcome>>>>,
+pub struct Host<G>
+where
+    G: Game,
+{
+    _registry: Rc<Registry<G>>,
+    play: Option<Pin<Box<dyn Future<Output = G::Outcome>>>>,
     poisoned: bool,
 }
 
-impl<Outcome> Host<Outcome>
+impl<G> Host<G>
 where
-    Outcome: 'static,
+    G: Game,
 {
     /// Consumes the provided [`Setup`] and sets up a new game with it.
     /// The game will **not** start until it is polled for the first time with [`advance`].
-    pub fn new<S>(setup : S) -> Self
+    pub fn new(mut game : G) -> Self
     where
-        S: Setup<Outcome = Outcome>,
+        G: SetUp,
     {
         // Set up the game.
         let mut registry = Registry::new();
-        let play = setup.set_up(&mut registry);
+        game.set_up(&mut registry);
+        Self::from_raw_parts(game, registry)
+    }
 
-        // Freeze the Registry so that it can only be accessed via a Ctx/CtxMut or the Host.
+    /// Same as [`SetUp`] but returns an error if the [`Game`] could not be created.
+    /// Requires [`Game`] to implement [`TrySetUp`].
+    pub fn try_new(mut game : G) -> Result<Self, <G as TrySetUp>::Error>
+    where
+        G: TrySetUp,
+    {
+        // Set up the game.
+        let mut registry = Registry::new();
+        game.try_set_up(&mut registry)?;
+        Ok(Self::from_raw_parts(game, registry))
+    }
+
+    fn from_raw_parts(game : G, mut registry : Registry<G>) -> Self {
+        registry.game = Some(game.into());
+
+        // Freeze the Registry so that it can only be accessed via a Ctx or the Host.
         let registry = Rc::new(registry);
-        let ctx_mut = CtxMut::new(Rc::clone(&registry));
+        let ctx = Ctx(Rc::clone(&registry));
 
         // Create the Future for the game, but don't poll it just yet.
-        // The first call to Host::advance will start the game.
-        let game = Box::pin(play(ctx_mut));
+        // The first call to Host::step will start the game.
+        let play = Box::pin(G::play(ctx));
 
         Self {
-            registry,
-            game: Some(game),
+            _registry: registry,
+            play: Some(play),
             poisoned: false,
         }
     }
 
     /// Same as [`advance`] but returns returns [`Poisoned`] if the game previously panicked.
-    pub fn try_advance(&mut self) -> Result<Poll<Outcome>, AdvanceError> {
+    pub fn try_advance(&mut self) -> Result<Poll<G::Outcome>, AdvanceError> {
         if self.poisoned {
             // The game previously panicked and can't be advanced further.
             return Err(AdvanceError::Poisoned);
         }
 
-        let game = self.game.as_mut()
+        let game = self.play.as_mut()
             .ok_or(AdvanceError::GameOver)?;
 
         // NOTE: The poisoned flag will stay set if polling the game function panics, guarding against future advances.
@@ -97,7 +111,7 @@ where
 
         if poll.is_ready() {
             // The game Future has returned, so clear it.
-            self.game.take();
+            self.play.take();
         }
 
         Ok(poll)
@@ -110,7 +124,7 @@ where
     /// # Panics
     /// If the game previously panicked, this function will panic without advancing.
     /// See [`try_advance`](Self::try_advance) for a version of this function which returns an error instead if the game panics.
-    pub fn advance(&mut self) -> Poll<Outcome> {
+    pub fn advance(&mut self) -> Poll<G::Outcome> {
         self.try_advance()
             .unwrap_or_else(|error| panic!("Failed to advance Host: {}", error))
     }
@@ -118,15 +132,3 @@ where
     /// Returns `true` if the [`Host`] can no longer be advanced due to being poisoned.
     pub fn is_poisoned(&self) -> bool { self.poisoned }
 }
-
-impl<Outcome> private::AsRegistry for Host<Outcome>
-where
-    Outcome: 'static,
-{
-    fn as_registry(&self) -> &Registry { &self.registry }
-}
-
-impl<Outcome> module::Borrow for Host<Outcome>
-where
-    Outcome: 'static,
-{ }
