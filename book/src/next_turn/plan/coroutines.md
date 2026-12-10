@@ -29,7 +29,7 @@ resume handle and its own status. They differ enough that sharing one generic me
 | How the UI lets the game continue | **every** resume handle is **dropped** | `resume.with(value)` answers |
 | What flows back | nothing | an `R::Response` |
 | Can it go wrong? | no: every drop is fine | yes: dropping it unused abandons the request |
-| Status while waiting | `Paused { event_type, outstanding }` | `Waiting { request_type }` |
+| Status while waiting | `Paused { event_name, resume_count }` | `Waiting { request_name }` |
 | What the game awaits | the status turning back to `InProgress` | the response, in a slot shared with the `Resume` |
 
 Both resume handles are named `Resume`; each lives in its own module, so the plan always writes them module-qualified:
@@ -46,25 +46,27 @@ SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
 SPDX-License-Identifier: MIT
 -->
 ```rust,ignore
-// In `posturn::game` (private):
+// In `posturn::game`:
 
-/// What the game is doing, as far as `Host::step()` is concerned.
-enum Status<G: Game> {
-   /// `step()` has never been called: the game hasn't run at all. The first `step()` sets `InProgress`.
+/// What the game is doing, as far as `Host::step()` is concerned. Read with `Host::status()`; only `posturn` changes it.
+#[non_exhaustive]
+pub enum Status<G: Game> {
+   /// `step()` has never been called: the game has been set up, but hasn't run at all. The first `step()` sets
+   /// `InProgress`.
    NotStarted,
    /// Running, or ready to run: `step()` polls the game.
    InProgress,
    /// Paused at an event, until every listener has dropped its `event::Resume`.
    Paused {
       /// `std::any::type_name` of the event, for diagnostics.
-      event_type: &'static str,
+      event_name: &'static str,
       /// How many `event::Resume`s are still alive.
-      outstanding: usize,
+      resume_count: usize,
    },
    /// Waiting for the handler of a request to answer it with `request::Resume::with`.
    Waiting {
       /// `std::any::type_name` of the request, for diagnostics.
-      request_type: &'static str,
+      request_name: &'static str,
    },
    /// The game is over, with what it ended with: the `Outcome` that `play` returned, or that it handed to
    /// `ctx.game_over(outcome)`. The `step()` in which it ends returns `Poll::Ready(())`; any later one panics.
@@ -89,6 +91,21 @@ resume handle holds a `Weak<RefCell<Status<G>>>`, so `event::Resume<E, G>` and `
 type too. A listener or handler closure has it inferred; UI code that stores a resume handle names it, as in
 `event::Resume<BattleStartedEvent, Rpg>`.
 
+**Decided: the status is public, and read-only.** `game::Status<G>` is a `pub enum`, and
+`Host::status(&self) -> Ref<'_, game::Status<G>>` borrows it, so the UI can show what the game is doing (paused at
+which event, with how many resume handles still alive; waiting for which request; over, and how) without keeping
+track of it itself. Only `posturn` changes it: the UI gets a `Ref`, never a `RefMut`.
+
+- **It is `#[non_exhaustive]`,** so that adding a variant later (say, for [simultaneous
+  input](./future_work.md)) isn't a breaking change. A UI's `match` on it ends with a `_` arm.
+- **`is_game_over()`, `is_poisoned()`, `borrow_outcome()`, and `outcome()` stay,** as shorthands for the
+  common questions. Each one borrows the status only for as long as it runs, except `borrow_outcome()`, whose `Ref`
+  is the status's.
+- **Drop the `Ref` before the game can move on.** `step()` takes `&mut self`, so the compiler already stops the UI
+  from holding it across a step. But dropping a resume handle, or answering one with `with`, changes the status
+  too, through its own `Weak`, which the compiler can't see: doing either while a `Ref` from `status()` (or
+  `borrow_outcome()`) is alive panics with a `BorrowMutError`. Read the status, drop the `Ref`, then act on it.
+
 `Host::step()` checks it before polling:
 
 | Status | `step()` |
@@ -103,7 +120,7 @@ type too. A listener or handler closure has it inferred; UI code that stores a r
 
 - `Host::new` (or `Host::try_new`) sets `NotStarted`, and the first `step()` sets `InProgress`. Nothing sets
   `NotStarted` again.
-- `emit` sets `Paused`, and each `event::Resume` counts `outstanding` down when it is dropped. The last one sets
+- `emit` sets `Paused`, and each `event::Resume` counts `resume_count` down when it is dropped. The last one sets
   `InProgress`.
 - `submit` sets `Waiting`, and `request::Resume::with` sets `InProgress`.
 - A `request::Resume` dropped without being used sets `Poisoned`: the request was abandoned.
@@ -123,8 +140,9 @@ type too. A listener or handler closure has it inferred; UI code that stores a r
 A panic in the game has already reported its own message on its way out of the `step()` it happened in, so repeating
 it adds nothing; an abandoned request and a foreign future both leave the game waiting forever, which the hint names.
 
-Phases never touch the status. Each borrow of the `RefCell` lasts one statement, and none is held across a callback or
-an `.await`, so a resume handle can always update it, even from inside a callback.
+Phases never touch the status. Each of `posturn`'s own borrows of the `RefCell` lasts one statement, and none is held
+across a callback or an `.await`, so a resume handle can always update it, even from inside a callback, as long as
+the UI isn't holding a `Ref` from `Host::status()` at the time (see above).
 
 ## Events: `event::Resume`
 
@@ -148,8 +166,8 @@ pub struct Resume<E: Event, G: Game> {
 impl<E: Event, G: Game> Resume<E, G> {
    /// Only `emit` creates one, while the status is `Paused`.
    fn new(status: &Rc<RefCell<Status<G>>>) -> Self {
-      if let Status::Paused { outstanding, .. } = &mut *status.borrow_mut() {
-         *outstanding += 1;
+      if let Status::Paused { resume_count, .. } = &mut *status.borrow_mut() {
+         *resume_count += 1;
       }
       Resume { status: Rc::downgrade(status), _event: PhantomData }
    }
@@ -160,9 +178,9 @@ impl<E: Event, G: Game> Drop for Resume<E, G> {
       // If the `Host` is gone, nobody is waiting any more.
       let Some(cell) = self.status.upgrade() else { return };
       let mut status = cell.borrow_mut();
-      if let Status::Paused { outstanding, .. } = &mut *status {
-         *outstanding -= 1;
-         if *outstanding == 0 {
+      if let Status::Paused { resume_count, .. } = &mut *status {
+         *resume_count -= 1;
+         if *resume_count == 0 {
             *status = Status::InProgress;
          }
       }
@@ -208,7 +226,7 @@ classDiagram
         drop() counts down
     }
 
-    class Status["-game::Status#lt;G#gt;"] {
+    class Status["game::Status#lt;G#gt;"] {
         <<enum>>
         NotStarted
         InProgress
@@ -227,7 +245,7 @@ classDiagram
     style Def fill:#112d46,stroke:#6cb4f0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
     style Listener fill:#112d46,stroke:#6cb4f0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
     style Callback fill:#112d46,stroke:#6cb4f0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
-    style Status fill:#3d1830,stroke:#f08cc0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+    style Status fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
 ```
 
 ## Requests: `request::Resume`
@@ -312,7 +330,7 @@ classDiagram
         drop() abandons unless answered
     }
 
-    class Status["-game::Status#lt;G#gt;"] {
+    class Status["game::Status#lt;G#gt;"] {
         <<enum>>
         NotStarted
         InProgress
@@ -331,7 +349,7 @@ classDiagram
     style Def fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
     style Handler fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
     style Callback fill:#46230b,stroke:#f0a060,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
-    style Status fill:#3d1830,stroke:#f08cc0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
+    style Status fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
 ```
 
 Neither resume handle is `Clone` or `Send`: there is exactly one per listener or handler call.

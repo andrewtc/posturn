@@ -35,7 +35,7 @@ loop {
 "New Game" means dropping the `Host` (which drops the game future, its `game::Ctx`, and the game value) and
 creating a new one from a fresh game value.
 
-## `step()`
+## `step()` and `try_step()`
 
 `step(&mut self) -> Poll<()>`:
 
@@ -66,6 +66,49 @@ It reads the `Registry`'s [status](./coroutines.md#the-games-status) first:
 This also removes the [null input](../null_input.md) problem: the first `step()` takes no input, because the game
 always _asks_ for input through a request.
 
+**Decided: `try_step()` returns an error where `step()` would refuse to run.** A UI that would rather branch than
+panic (say, to show a "game over" or crash screen from the same place it steps) calls `try_step()` instead:
+
+<!--
+SPDX-SnippetBegin
+SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
+SPDX-License-Identifier: MIT
+-->
+```rust,ignore
+// In `posturn::host`:
+
+/// Why `Host::try_step` refused to run the game.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum StepError {
+   /// The game is poisoned, by a panic or an abandoned request. `Display` gives the poisoned-game message.
+   Poisoned,
+   /// The game is over: an earlier step returned `Poll::Ready(())`.
+   GameOver,
+}
+
+impl std::error::Error for StepError {}
+
+impl<G: Game> Host<G> {
+   /// Like `step()`, but returns `Err` instead of panicking when the game is poisoned or over.
+   pub fn try_step(&mut self) -> Result<Poll<()>, StepError>;
+
+   /// `try_step()`, panicking with the error's message.
+   pub fn step(&mut self) -> Poll<()> {
+      self.try_step().unwrap_or_else(|error| panic!("{error}"))
+   }
+}
+```
+<!-- SPDX-SnippetEnd -->
+
+- **`StepError`'s `Display` is the panic message:** the [poisoned-game message](./coroutines.md#the-games-status)
+  for `Poisoned`, and "The game is over and cannot be continued." for `GameOver`. So `step()` panics exactly as
+  described above.
+- **`try_step()` only turns those two refusals into errors.** A panic inside the game still propagates out of it
+  (and poisons the `Host`), and so does the panic for a foreign `Pending`, which poisons it first: both are bugs in
+  the game, not states the UI should branch on. The next `try_step()` then returns `Err(StepError::Poisoned)`.
+- **Checking first works too.** `host.status()`, `host.is_poisoned()`, and `host.is_game_over()` answer the same
+  questions before stepping; `try_step()` saves a UI from checking and stepping separately.
+
 ## When something panics
 
 **Decided:** a panic anywhere in the game (`play`, a hook, a phase body, an event listener, or a
@@ -77,7 +120,8 @@ request handler, all of which run inside `step()`) **propagates** out of `step()
 - Every later `step()` panics immediately with the [poisoned-game message](./coroutines.md#the-games-status), instead
   of Rust's own "`async fn` resumed after panicking".
 - `host.is_poisoned() -> bool` lets the UI check up front, e.g. to switch to an error screen. It is `true` whenever
-  the status is `Poisoned`, including straight after a request is abandoned, before the next `step()`.
+  the status is `Poisoned`, including straight after a request is abandoned, before the next `step()`. `try_step()`
+  returns `Err(StepError::Poisoned)` in the same cases, instead of panicking.
 - Reading the game value (`host.game()`) is still allowed after poisoning, so a crash screen can show the
   last known state. The state may be partway through an update, which the docs will point out. Any `Ref`/`RefMut` guards
   held during the panic were released by the unwind, so no `RefCell` is left locked.
@@ -152,8 +196,9 @@ Ref::filter_map(self.registry.status.borrow(), |status| match status {
   `outcome()` copies the outcome out instead, for the common case of a small `Copy` outcome, such as a `Score` or
   `TicTacToe`'s `Outcome`, so the UI never holds a borrow. A UI that wants to keep an outcome that isn't `Copy` clones
   it from `borrow_outcome()`.
-- **Stepping a finished game panics**, with "The game is over and cannot be continued." The game side needs no query:
-  once the game has ended, no game code ever runs again.
+- **Stepping a finished game panics**, with "The game is over and cannot be continued." (`try_step()` returns
+  `Err(StepError::GameOver)` instead.) The game side needs no query: once the game has ended, no game code ever runs
+  again.
 
 ## Why `Poll`?
 

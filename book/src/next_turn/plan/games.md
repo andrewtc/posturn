@@ -159,13 +159,13 @@ SPDX-License-Identifier: MIT
 /// A game that sets itself up before playing, and always succeeds. What `Host::new` requires.
 pub trait SetUp: Game {
    /// Registers the game's initial hooks. Called once, by `Host::new`, before `play`. Does nothing by default.
-   fn set_up(&mut self, registry: &mut Registry<Self>) {}
+   fn set_up(&mut self, _registry: &mut Registry<Self>) {}
 }
 
 /// A game whose setup can fail (loading its data, say). What `Host::try_new` requires.
-pub trait TrySetUp: Game {
+pub trait TrySetUp: SetUp {
    /// Why setting up failed. `Debug`, so that `set_up` can include it in its panic message.
-   type Error: Debug;
+   type Error: Debug + 'static;
 
    /// Registers the game's initial hooks, or fails. Called once, by `Host::try_new` (or by `Host::new`, through
    /// `set_up`), before `play`.
@@ -176,7 +176,7 @@ pub trait TrySetUp: Game {
 impl<G: TrySetUp> SetUp for G {
    fn set_up(&mut self, registry: &mut Registry<Self>) {
       self.try_set_up(registry)
-         .unwrap_or_else(|error| panic!("`{}` failed to set up: {error:?}", type_name::<G>()));
+         .unwrap_or_else(|error| panic!("Failed to set up '{}' game: {error:?}", type_name::<G>()));
    }
 }
 
@@ -201,6 +201,9 @@ impl<G: TrySetUp> Host<G> {
 - **One way to set up per game.** A game that implements both `SetUp` and `TrySetUp` conflicts with the blanket impl
   (`E0119`). A game's own crate can still implement `SetUp` for its own type, since the orphan rules guarantee that
   no other crate can implement `TrySetUp` for it.
+- **`TrySetUp` requires `SetUp`,** which the blanket impl provides, so a game only ever implements one of the two.
+  The cycle is fine for the trait solver, and code generic over `G: TrySetUp` can call `set_up` as well as
+  `try_set_up`.
 - **Whether setup can fail is the game's choice.** A game whose setup always succeeds implements `SetUp`, with no
   `Result` to unwrap. One that can fail implements `TrySetUp`: `Host::try_new` hands the error to the host
   application, which can show it and carry on, and `Host::new` panics with a message naming the game type and the
@@ -221,7 +224,8 @@ impl<G: TrySetUp> Host<G> {
    [`step()`](./driving.md).
 
 `Host::try_new` does the same, but calls `game.try_set_up(&mut registry)` in step 2, and returns its error, if any,
-before going on.
+before going on. Steps 3 to 6 are shared, in a private `Host::from_raw_parts(game, registry)` that both constructors
+call.
 
 <!--
 SPDX-SnippetBegin

@@ -180,14 +180,9 @@ pub struct Registry<G: Game> {
    /// `game()` or `game_mut()`, since no context exists yet.
    game: Option<RefCell<G>>,
 
-   /// One `event::Def<E, G>` per event type, keyed by the event's type: `TypeId::of::<E>()`.
-   events: RefCell<HashMap<TypeId, Box<dyn Any>>>,
-
-   /// One `request::Def<R, G>` per request type, keyed by the request's type: `TypeId::of::<R>()`.
-   requests: RefCell<HashMap<TypeId, Box<dyn Any>>>,
-
-   /// One `phase::Def<P, G>` per phase type, keyed by the phase's type: `TypeId::of::<P>()`.
-   phases: RefCell<HashMap<TypeId, Box<dyn Any>>>,
+   /// Every definition: at most one `event::Def<E, G>` per event type, one `request::Def<R, G>` per request type,
+   /// and one `phase::Def<P, G>` per phase type, each keyed by its own type, e.g. `TypeId::of::<event::Def<E, G>>()`.
+   defs_by_type: RefCell<HashMap<TypeId, Box<dyn Any>>>,
 
    /// Not started, in progress, paused at an event, waiting for a request, over (with what the game ended with), or
    /// poisoned. Shared with the resume handles, which hold `Weak`s to it. See "Under the hood".
@@ -200,32 +195,34 @@ pub struct Registry<G: Game> {
 
 Notes:
 
-- **Every definition map is a `HashMap<TypeId, Box<dyn Any>>`.** Only the `Registry`'s own methods insert into
-  them, so each map only ever holds one kind of `Def`, downcast to its concrete type after lookup (see
-  [Storing definitions](#storing-definitions)). A definition is keyed by **the event, request, or phase type it is
-  for** (`E`, `R`, or `P`), not by the `Def` type.
-- **What changes after setup:** the game value's contents, whenever the game writes to it; `events` and `requests`
-  whenever the `Host` registers a listener or handler; `phases` whenever `Registry` or `game::Ctx` registers a hook; and
-  `status` whenever the game starts, pauses or waits, continues, ends, or is poisoned.
+- **One map holds every definition: `defs_by_type`, a `HashMap<TypeId, Box<dyn Any>>`.** Each definition is keyed by
+  **its own type** (`TypeId::of::<event::Def<E, G>>()`, `TypeId::of::<request::Def<R, G>>()`, or
+  `TypeId::of::<phase::Def<P, G>>()`), not by the message type, so a type that is both an event and a phase, say,
+  still gets two independent definitions. Each entry's key is the type of the value stored under it, so every
+  downcast after lookup succeeds (see [Storing definitions](#storing-definitions)).
+- **What changes after setup:** the game value's contents, whenever the game writes to it; `defs_by_type` whenever the
+  `Host` registers a listener or handler, or `Registry` or `game::Ctx` registers a hook; and `status` whenever the game
+  starts, pauses or waits, continues, ends, or is poisoned.
 - **One `RefCell` per field.** `game` is borrowed by users, under [the borrowing rule](#the-borrowing-rule). The others
-  are only borrowed by `posturn`, briefly, and none of them across an `.await` or a callback: dispatch borrows `events`,
-  `requests`, or `phases` only long enough to copy a definition's list (or upgrade its handler), and registration only
-  long enough to insert into one. So registering a hook from inside a hook, or a listener from the UI between steps,
-  never finds a map already borrowed, whatever the game value's borrows are doing.
+  are only borrowed by `posturn`, briefly, and none of them across an `.await` or a callback: dispatch borrows
+  `defs_by_type` only long enough to copy a definition's list (or upgrade its handler), and registration only long enough
+  to insert into it. So registering a hook from inside a hook, or a listener from the UI between steps, never finds
+  the map already borrowed, whatever the game value's borrows are doing.
 - **Each `Def` refers to its registrations through `Weak`s** (each one's handle owns it); see
   [Events and requests](./events.md#definitions) and [Phases and hooks](./phases.md#definitions-and-dispatch).
 
 ### Storing definitions
 
 **Decided: definitions are stored as `Box<dyn Any>`.** `event::Def<E, G>`, `request::Def<R, G>`, and
-`phase::Def<P, G>` have different type parameters, so each map erases them, and `dyn Any` already provides the
+`phase::Def<P, G>` have different type parameters, so `defs_by_type` erases them, and `dyn Any` already provides the
 `downcast_ref` and `downcast_mut` that dispatch and registration need. Nothing else is ever done with an erased
 definition: every lookup happens in generic code that knows `E`, `R`, or `P`, and names it with
 `std::any::type_name` wherever a panic message needs it. So `posturn` defines no trait of its own for definitions.
 
 Dispatch downcasts the `Box<dyn Any>` to `&event::Def<E, G>` with `def.downcast_ref::<event::Def<E, G>>().unwrap()`,
 to copy its list; registration downcasts it to `&mut event::Def<E, G>` with
-`def.downcast_mut::<event::Def<E, G>>().unwrap()`, to insert into it. The `unwrap` never fails, because the `events`
-map only holds `event::Def`s for this game, keyed by `TypeId::of::<E>()`. After that, everything is fully typed: `emit`
+`def.downcast_mut::<event::Def<E, G>>().unwrap()`, to insert into it. The `unwrap` never fails, because the value under
+`TypeId::of::<event::Def<E, G>>()` is always an `event::Def<E, G>`: only the `Registry`'s own methods insert into the
+map, and each inserts under its value's own type. After that, everything is fully typed: `emit`
 hands each listener an `&E`, `submit` returns an `R::Response`, and `phase::Next<P, G>::forward` takes a `P` and
 returns a `P::Output`, and no message is ever boxed.
