@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
+#
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Tests "The Rulebook" (the mdBook in `book/`) on every push and pull request: `mdbook test` compiles and runs each
+# Rust code sample that isn't marked `ignore`, as a rustdoc test. Publishing stays in `book.yml`, on `main` only.
+#
+# Supply-chain notes: the same as `book.yml`. Only GitHub's own `actions/*` actions are used, pinned to full commit
+# SHAs, and mdBook and mdbook-mermaid are built from crates.io at exact versions. The Mermaid preprocessor is needed
+# because `mdbook test` runs the book's preprocessors. The tool cache key matches `book.yml`, so both share it.
+
+name: Book tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only the latest run for a branch or pull request matters.
+concurrency:
+  group: book-test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MDBOOK_VERSION: 0.5.3
+  MDBOOK_MERMAID_VERSION: 0.17.0
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore mdBook tools from cache
+        id: tools-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/mdbook
+            ~/.cargo/bin/mdbook-mermaid
+          key: mdbook-${{ runner.os }}-${{ env.MDBOOK_VERSION }}-mermaid-${{ env.MDBOOK_MERMAID_VERSION }}
+
+      - name: Install mdBook and the Mermaid preprocessor
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked "mdbook@${MDBOOK_VERSION}" "mdbook-mermaid@${MDBOOK_MERMAID_VERSION}"
+
+      - name: Show tool versions
+        run: |
+          mdbook --version
+          mdbook-mermaid --version
+          rustc --version
+
+      - name: Test the book's code samples
+        run: mdbook test book
