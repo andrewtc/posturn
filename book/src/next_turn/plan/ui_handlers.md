@@ -204,11 +204,11 @@ SPDX-License-Identifier: MIT
 ```rust,ignore
 impl<G: Game> game::Ctx<G> {
    pub async fn emit<E: Event>(&mut self, event: E) {
-      // Freeze a copy of the listeners, so that the `events` map isn't borrowed while they run.
-      let Some(listeners) = self.registry().events.borrow().get(&TypeId::of::<E>())
+      // Freeze a copy of the listeners, so that `defs_by_type` isn't borrowed while they run.
+      let Some(listeners) = self.registry().defs_by_type.borrow().get(&TypeId::of::<event::Def<E, G>>())
          .map(|def| def.downcast_ref::<event::Def<E, G>>().unwrap().freeze()) else { return };
 
-      *self.registry().status.borrow_mut() = Status::Paused { event_type: type_name::<E>(), outstanding: 0 };
+      *self.registry().status.borrow_mut() = Status::Paused { event_name: type_name::<E>(), resume_count: 0 };
 
       // `emit` holds a `Resume` of its own while it calls the listeners, so that a listener dropping its `Resume`
       // straight away can't bring the count to zero before the next listener gets one.
@@ -230,13 +230,13 @@ impl<G: Game> game::Ctx<G> {
    }
 
    pub async fn submit<R: Request>(&mut self, request: R) -> R::Response {
-      let handler = self.registry().requests.borrow().get(&TypeId::of::<R>())
+      let handler = self.registry().defs_by_type.borrow().get(&TypeId::of::<request::Def<R, G>>())
          .and_then(|def| def.downcast_ref::<request::Def<R, G>>().unwrap().handler.upgrade());
       let Some(handler) = handler else {
          panic!("no handler is registered for request `{}`", type_name::<R>());
       };
 
-      *self.registry().status.borrow_mut() = Status::Waiting { request_type: type_name::<R>() };
+      *self.registry().status.borrow_mut() = Status::Waiting { request_name: type_name::<R>() };
       let response = Rc::new(Cell::new(None));
       (handler.callback)(self.host_ctx(), &request, request::Resume::new(&self.registry().status, &response));
       drop(handler); // The handler may be unregistered while the game waits.
