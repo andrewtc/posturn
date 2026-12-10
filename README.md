@@ -66,7 +66,7 @@ For now, the dependency on `genawaiter` is required. If you need `std` support f
 [this](https://github.com/andrewtc/posturn/issues/1) issue or open a PR on GitHub.
 
 ## ⚖️ License
-All Rust code is licensed under the [MIT](/LICENSES/MIT.txt) license.
+All library code is licensed under the [MIT](/LICENSES/MIT.txt) license. Examples are dual-licensed under MIT and [Apache 2.0](/LICENSES/Apache-2.0.txt).
 
 Various other files (e.g. this `README`) are licensed under one of the following:
  - [Creative Commons Attribution-ShareAlike 4.0 International](/LICENSES/CC-BY-SA-4.0.txt)
