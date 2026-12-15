@@ -9,7 +9,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 An RPG with an overworld and a battle minigame, written against the planned API. This is the design target, not
 compiling code yet.
 
-## Events, requests, and phases
+## Events and phases
 
 <!--
 SPDX-SnippetBegin
@@ -23,17 +23,18 @@ pub enum PartyInput {
    UseItem { item_idx: usize },
 }
 
-/// A request: the game can't continue until the player decides what the party does next.
-pub struct PartyInputRequest;
-impl Request for PartyInputRequest { type Response = PartyInput; }
+/// Events: declared explicitly with the `Event` trait. Only the UI handles them.
+///
+/// The game can't continue until the player decides what the party does next.
+pub struct PartyInputEvent;
+impl Event for PartyInputEvent { type Response = PartyInput; }
 
-/// Events: declared explicitly with the `Event` trait. Only the UI listens to them, and the order of its listeners
-/// doesn't matter here.
+/// Notifications: the UI presents them, then answers with `()`.
 pub struct PartyMovedEvent { pub direction: Direction }
-impl Event for PartyMovedEvent { type Priority = (); }
+impl Event for PartyMovedEvent { type Response = (); }
 
 pub struct PartyRestedEvent { pub hours: NonZeroU8 }
-impl Event for PartyRestedEvent { type Priority = (); }
+impl Event for PartyRestedEvent { type Response = (); }
 
 /// Who sees a phase first. The variant declared last runs first: mods, then the rules, then the phase's body.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -98,13 +99,13 @@ impl Game for Rpg {
 }
 
 impl SetUp for Rpg {
-   fn set_up(&mut self, registry: &mut Registry<Self>) {
+   fn set_up(&mut self, state: &mut State<Self>) {
       // Hook our own move phase, so that mods (at a higher priority) can wrap or override it. It's part of the rules
       // for the whole game, so the game value (which lives as long as the game) keeps its handle.
-      self.handles.push(registry.on_phase(Priority::Rules, after_move));
+      self.handles.push(state.on_phase(Priority::Rules, after_move));
 
       for game_mod in self.mods.drain(..) {
-         self.handles.extend(game_mod.install(registry));
+         self.handles.extend(game_mod.install(state));
       }
    }
 }
@@ -124,7 +125,7 @@ async fn play(mut ctx: game::Ctx<Self>) -> Infallible {
    loop {
       // A phase whose body asks the player, so that hooks may answer instead.
       let input = ctx.run(ChooseActionPhase, async |ctx: &mut game::Ctx<Rpg>, _| {
-         ctx.submit(PartyInputRequest).await
+         ctx.emit(PartyInputEvent).await.expect("the UI should answer `PartyInputEvent`")
       }).await;
       match input {
          PartyInput::Move { direction } => ctx.run(MovePhase { direction }, move_party).await,
@@ -186,21 +187,22 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 let ui = Rc::new(RefCell::new(Ui::new()));
 let mut host = Host::new(Rpg::from_save(&save)); // Host<Rpg>
 
-// The overworld screen's listeners and handlers. They stay registered while it's open.
-let mut overworld_screen = OverworldScreen::open(&host, &ui);
+// The overworld screen's handlers. They stay registered while it's open.
+let mut overworld_screen = OverworldScreen::open(&mut host, &ui);
 let mut battle_screen = None;
 
 loop {
    host.step(); // No-op while the UI still holds a resume handle.
 
    // Switch screens between steps. The UI can't register handlers from inside a callback, which can't reach the
-   // `Host`; so the battle-start listener keeps its `event::Resume`, and the game waits here until the switch is done.
+   // `Host`; so the battle-start handler keeps its `event::Resume` unanswered, and the game waits here until the
+   // switch is done.
    if ui.borrow().battle_starting() && battle_screen.is_none() {
-      battle_screen = Some(BattleScreen::open(&host, &ui)); // Registers the battle's handlers...
-      ui.borrow_mut().release_battle_start(); // ...then drops the `event::Resume`, letting the battle begin.
+      battle_screen = Some(BattleScreen::open(&mut host, &ui)); // Registers the battle's handlers...
+      ui.borrow_mut().release_battle_start(); // ...then answers the `event::Resume`, letting the battle begin.
    }
    if ui.borrow().battle_ended() {
-      battle_screen = None; // Drops its handles, which unregisters its listeners and handlers.
+      battle_screen = None; // Drops its handles, which unregisters its handlers.
    }
 
    let rpg = host.game();
@@ -208,21 +210,21 @@ loop {
 }
 
 impl OverworldScreen {
-   fn open(host: &Host<Rpg>, ui: &Rc<RefCell<Ui>>) -> Self {
+   fn open(host: &mut Host<Rpg>, ui: &Rc<RefCell<Ui>>) -> Self {
       let u = ui.clone();
-      let prompt = host.on_request(move |ctx, _: &PartyInputRequest, resume| {
+      let prompt = host.on_event(move |ctx, _: &PartyInputEvent, resume| {
          u.borrow_mut().prompt_party(ctx, resume) // `ctx.game()` shows what the party can do.
       });
       let u = ui.clone();
-      let walk = host.on_event((), move |_ctx, ev: &PartyMovedEvent, resume| {
+      let walk = host.on_event(move |_ctx, ev: &PartyMovedEvent, resume| {
          u.borrow_mut().animate_walk(ev.direction, resume)
       });
       let u = ui.clone();
-      let rest = host.on_event((), move |_ctx, ev: &PartyRestedEvent, resume| {
+      let rest = host.on_event(move |_ctx, ev: &PartyRestedEvent, resume| {
          u.borrow_mut().fade_to_black(ev.hours, resume)
       });
       let u = ui.clone();
-      let battle = host.on_event((), move |_ctx, _: &BattleStartedEvent, resume| {
+      let battle = host.on_event(move |_ctx, _: &BattleStartedEvent, resume| {
          u.borrow_mut().hold_battle_start(resume) // Kept until the battle screen is open.
       });
       OverworldScreen { handles: vec![prompt, walk, rest, battle] }
@@ -239,8 +241,8 @@ last the whole game, so `install` returns their handles, and the RPG keeps them 
 switched off mid-game would need a place of its own to keep its handles, so it could drop them, like `Poison` in
 [Handles](./events.md#handles). That is one of the things [modules](../../modules.md#to-revisit) are for.)
 
-A mod can't wrap the game, as an `IceAndRest<G>: Game` would: the wrapper's `Registry<IceAndRest<G>>` isn't the
-`Registry<G>` that `G::set_up` takes. So the RPG defines what a mod is, and installs them itself. (See [Open
+A mod can't wrap the game, as an `IceAndRest<G>: Game` would: the wrapper's `State<IceAndRest<G>>` isn't the
+`State<G>` that `G::set_up` takes. So the RPG defines what a mod is, and installs them itself. (See [Open
 questions](./open_questions.md).)
 
 <!--
@@ -254,7 +256,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 /// Something that adds hooks to the RPG, after its own. Boxed, so `Rpg` can hold any number of them.
 pub trait Mod {
    /// Registers the mod's hooks, and returns their handles, which the RPG keeps for the whole game.
-   fn install(self: Box<Self>, registry: &mut Registry<Rpg>) -> Vec<Handle>;
+   fn install(self: Box<Self>, state: &mut State<Rpg>) -> Vec<Handle>;
 }
 
 // In the mod's crate:
@@ -262,9 +264,9 @@ pub trait Mod {
 pub struct IceAndRest;
 
 impl rpg::Mod for IceAndRest {
-   fn install(self: Box<Self>, registry: &mut Registry<Rpg>) -> Vec<Handle> {
+   fn install(self: Box<Self>, state: &mut State<Rpg>) -> Vec<Handle> {
       // At `Priority::Mods`, so it wraps the game's own hook.
-      let on_move = registry.on_phase(Priority::Mods, async |ctx: &mut game::Ctx<Rpg>, phase: MovePhase, next| {
+      let on_move = state.on_phase(Priority::Mods, async |ctx: &mut game::Ctx<Rpg>, phase: MovePhase, next| {
          if ctx.game().overworld.is_on_ice() {
             // Slide one extra tile, then let the default behavior run.
             ctx.game_mut().overworld.try_move(phase.direction);
@@ -273,7 +275,7 @@ impl rpg::Mod for IceAndRest {
       });
 
       // Auto-rest when the party is exhausted. Not forwarding skips the body, so the prompt is never shown.
-      let on_choose = registry.on_phase(
+      let on_choose = state.on_phase(
          Priority::Mods,
          async |ctx: &mut game::Ctx<Rpg>, phase: ChooseActionPhase, next| {
             if ctx.game().overworld.party_is_exhausted() {

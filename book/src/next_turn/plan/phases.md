@@ -6,7 +6,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Phases and hooks
 
-[Events and requests](./events.md) only ever reach the host application. The game's own code needs a different
+[Events](./events.md) only ever reach the host application. The game's own code needs a different
 mechanism to be changed **from the inside**: by its rules, by optional rules, or by mods. That mechanism is the
 **phase**.
 
@@ -17,10 +17,9 @@ the body entirely.
 
 **Decided: phases never yield to the host by themselves.** Running a phase, walking its hooks, and reaching its body
 happen entirely inside the game, within the same `step()`. A hook or a body _can_ still suspend the game, but only
-indirectly, the same way any game code does: by emitting an event or submitting a request through its `game::Ctx`.
+indirectly, the same way any game code does: by emitting an event through its `game::Ctx`.
 
-By convention, the examples in this plan name phase types with a `Phase` suffix (`MovePhase`), like `Event` and
-`Request` types.
+By convention, the examples in this plan name phase types with a `Phase` suffix (`MovePhase`), like `Event` types.
 
 ## The `Phase` trait
 
@@ -86,7 +85,7 @@ async fn move_party(ctx: &mut game::Ctx<Rpg>, phase: MovePhase) {
 - **The body is `'static`.** It is boxed and carried down the chain together with the hooks, which can't name its
   type, so it can't borrow the caller's locals. That costs little: everything the body needs either travels in the
   phase value (which hooks may change on the way) or lives in the game value.
-- **`run` takes `&mut game::Ctx`,** like `emit` and `submit`. A phase doesn't yield to the host by itself, but its hooks
+- **`run` takes `&mut game::Ctx`,** like `emit`. A phase doesn't yield to the host by itself, but its hooks
   and its body may, so holding a borrow of the game across `ctx.run(..)` is a [compile
   error](./host.md#the-borrowing-rule) too.
 
@@ -94,7 +93,7 @@ async fn move_party(ctx: &mut game::Ctx<Rpg>, phase: MovePhase) {
 
 **Decided:** a **hook** is an `AsyncFn` that receives the context, the phase by value, and a `phase::Next<P, G>` for the
 rest of the chain, and returns the phase's `Output`. Hooks are registered with a [priority](#priorities) through
-`Registry` (during [setup](./games.md)) or `game::Ctx` (at any time during the game), and registering one returns a
+`State` (during [setup](./games.md)) or `game::Ctx` (at any time during the game), and registering one returns a
 [handle](./events.md#handles) that keeps it registered:
 
 <!--
@@ -104,10 +103,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `impl SetUp for Rpg`:
-fn set_up(&mut self, registry: &mut Registry<Self>) {
+fn set_up(&mut self, state: &mut State<Self>) {
    // The game's own rules. The game value lives as long as the game, so the handle it keeps keeps the hook registered
    // for good.
-   self.handles.push(registry.on_phase(Priority::Rules, advance_clock));
+   self.handles.push(state.on_phase(Priority::Rules, advance_clock));
 }
 
 async fn advance_clock(
@@ -119,15 +118,17 @@ async fn advance_clock(
    // Defer to the rest of the chain, like calling the base implementation of a `virtual` fn.
    next.forward(ctx, phase).await;
 
-   // ...and code after it, which may emit events, submit requests, or run other phases.
+   // ...and code after it, which may emit events or run other phases.
    evaluate_triggers(ctx).await;
 }
 ```
 <!-- SPDX-SnippetEnd -->
 
-The same method exists on `Registry` and `game::Ctx`, and takes `&self`, since registering never suspends the game:
+The same method exists on `State` and `game::Ctx`, and takes `&mut self`: registering borrows the `State`, so a
+borrow of the game value still alive at `on_phase` is a compile error ([the borrowing
+rule](./host.md#the-borrowing-rule)):
 
-- `on_phase<P: Phase>(&self, priority: P::Priority, F) -> Handle` with
+- `on_phase<P: Phase>(&mut self, priority: P::Priority, F) -> Handle` with
   `F: AsyncFn(&mut game::Ctx<G>, P, phase::Next<P, G>) -> P::Output + 'static`, where `G` is the game type.
 
 The `Host` has no `on_phase`. Hooks receive `&mut game::Ctx`, and with it [write access](./host.md#the-ui-only-reads) to
@@ -144,8 +145,8 @@ A hook can:
 - **Modify or replace** the phase before passing it on with `next.forward(ctx, phase)`.
 - **Post-process** the output: run code after `next.forward(..)` returns, and change the value before returning it.
 - **Override** the rest of the chain, body included, by not calling `next` at all and returning an output of its own.
-  If the body is what would have emitted an event or submitted a request, the UI never sees it.
-- **`await` anything that takes `&mut game::Ctx`**, including emitting events, submitting requests, running other phases
+  If the body is what would have emitted an event, the UI never sees it.
+- **`await` anything that takes `&mut game::Ctx`**, including emitting events, running other phases
   (or the same phase again), or running a whole minigame.
 - **Register or unregister hooks,** including for its own phase type. A hook registered while a phase is on its way
   down its chain only sees later runs; see [Definitions and dispatch](#definitions-and-dispatch).
@@ -154,14 +155,14 @@ A hook can:
 
 **Decided: hooks are `AsyncFn`, not `AsyncFnMut`.** A hook doesn't keep state of its own: game state belongs in the
 [game value](./games.md#borrowing-the-game). This lets `posturn` call a hook through the shared `Rc` it lives in,
-without a `RefCell` that a hook running its own phase again (directly or through another phase) would find already
-borrowed.
+without a `RefCell` of its own that a hook running its own phase again (directly or through another phase) would find
+already borrowed.
 
-### Making a request overridable
+### Making an event overridable
 
-Requests go [straight to the host](./events.md#requests-expect-a-response), so the game's code can't intercept one.
-A game that wants mods (or its own rules) to answer some requests without asking the player wraps the request in a
-phase whose body submits it:
+Events go [straight to the host](./events.md#every-event-has-a-response), so the game's code can't intercept one.
+A game that wants mods (or its own rules) to answer some events without asking the player wraps the event in a
+phase whose body emits it:
 
 <!--
 SPDX-SnippetBegin
@@ -177,20 +178,19 @@ impl Phase for ChooseActionPhase {
 }
 
 let input = ctx.run(ChooseActionPhase, async |ctx: &mut game::Ctx<Rpg>, _| {
-   ctx.submit(PartyInputRequest).await
+   ctx.emit(PartyInputEvent).await.expect("the UI should answer `PartyInputEvent`")
 }).await;
 ```
 <!-- SPDX-SnippetEnd -->
 
 A hook for `ChooseActionPhase` that returns an input of its own (an AI-controlled party, say) overrides the body, so
-the request is never submitted. The [worked example](./example.md#a-mod-that-overrides-behavior) does this.
+the event is never emitted. The [worked example](./example.md#a-mod-that-overrides-behavior) does this.
 
 ## Priorities
 
 **Decided:** every hook is registered with a **priority**, whose type is the phase's associated `Priority` (any `Ord`
-type). Priorities decide the order of a phase's hooks (see [Ordering](#ordering)). [Event
-listeners](./events.md#priorities) are ordered the same way, by their event's own `Priority`; the two are unrelated,
-since hooks and listeners are never sorted together.
+type). Priorities decide the order of a phase's hooks (see [Ordering](#ordering)). Events have no priorities: each has
+only one handler.
 
 **`()` is a valid priority.** A phase whose hooks should be ordered by registration alone uses `type Priority = ();`,
 and registers every hook with `()`. All of its hooks then have equal priority, so the most recently registered runs
@@ -252,7 +252,7 @@ around it and no `Cell` inside it.
 [handle](./events.md#handles). Definitions and chains only hold `Weak`s to it, so a hook whose handle has been dropped
 simply fails to upgrade, wherever it is referred to, and is skipped.
 
-The `Registry` stores definitions in one `HashMap`, `defs_by_type`, keyed by the **definition's own type**
+The `State` stores definitions in one `HashMap`, `defs_by_type`, keyed by the **definition's own type**
 (`TypeId::of::<Def<P, G>>()`), as `Box<dyn Any>`.
 Dispatch downcasts to the concrete `Def<P, G>`, so the real `Phase`
 and `Output` types appear throughout (see [Storing definitions](./host.md#storing-definitions)).
@@ -340,7 +340,7 @@ impl<P: Phase, G: Game> Next<P, G> {
 ### Dispatch
 
 `ctx.run(phase, body)`:
-1. Borrows the `Registry`'s `defs_by_type` and looks up `TypeId::of::<Def<P, G>>()`.
+1. Borrows the `State`'s `defs_by_type` and looks up `TypeId::of::<Def<P, G>>()`.
 2. If there is a definition, calls `def.downcast_ref::<Def<P, G>>().unwrap()` to get the `&Def<P, G>`, and **freezes a
    copy of its list** (the `Vec` of `Weak`s, cloned into a boxed slice). With no definition, the list is empty. The
    map's borrow ends here, before any hook runs.
@@ -355,7 +355,7 @@ impl<P: Phase, G: Game> Next<P, G> {
 - it **calls the body** when no hooks are left.
 
 Nothing in this loop yields to the host. The only `.await`s are on hooks and the body, which suspend only if they
-emit, submit, or run something that does.
+emit or run something that does.
 
 The types involved, and who keeps what alive while a phase is on its way:
 
@@ -432,8 +432,9 @@ follows:
 
 ### Registration
 
-`Registry::on_phase` and `game::Ctx::on_phase` box the user's `AsyncFn` as a `Box<dyn Callback<P, G>>`. Then each
-borrows `defs_by_type` mutably, gets or creates `P`'s definition, downcasts it with `downcast_mut::<Def<P, G>>()`, and
+`State::on_phase` and `game::Ctx::on_phase` box the user's `AsyncFn` as a `Box<dyn Callback<P, G>>`. Then each
+borrows the `State` mutably (`game::Ctx`) or already has it (`&mut State`, during setup), gets or creates `P`'s
+definition, downcasts it with `downcast_mut::<Def<P, G>>()`, and
 inserts the new hook:
 
 <!--
@@ -463,6 +464,6 @@ impl<P: Phase, G: Game> Def<P, G> {
 <!-- SPDX-SnippetEnd -->
 
 Dropping the [handle](./events.md#handles) is all that unregistering takes. Its hook's `Weak` stays in the
-definition until the next registration for the same phase type prunes it; until then, dispatch skips it. Nothing
-borrows `defs_by_type` across an `.await` or a hook call, so registering from inside a hook can never find it
-borrowed.
+definition until the next registration for the same phase type prunes it; until then, dispatch skips it. `posturn` never
+holds a borrow of the `State` across an `.await` or a hook call, so registering from inside a hook can never find
+it borrowed.

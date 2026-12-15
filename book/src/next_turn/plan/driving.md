@@ -17,7 +17,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 ```rust,ignore
 // Creating the host runs `set_up`, but doesn't call `play` until the first `step()`.
 let mut host = Host::new(Rpg::from_save(&save)); // Host<Rpg>
-let overworld_screen = OverworldScreen::open(&host, &ui); // Registers the UI's listeners and handlers.
+let overworld_screen = OverworldScreen::open(&mut host, &ui); // Registers the UI's handlers.
 
 loop {
    if host.step().is_ready() {
@@ -39,21 +39,20 @@ creating a new one from a fresh game value.
 
 `step(&mut self) -> Poll<()>`:
 
-It reads the `Registry`'s [status](./coroutines.md#the-games-status) first:
+It reads the `State`'s [status](./coroutines.md#the-games-status) first:
 
 - **If the game is [poisoned](#when-something-panics)**, `step()` panics immediately with one fixed message: "The game
   is poisoned and cannot be continued. HINT: Is the game awaiting a future that will never return?" A game is
-  poisoned by a panic during an earlier `step()`, or by an abandoned request (a `request::Resume` dropped without being
-  used).
+  poisoned by a panic during an earlier `step()`, or by awaiting a future `posturn` didn't create.
 - **If the game is over**, `step()` panics: "The game is over and cannot be continued."
-- **If the game is waiting for an event or a request whose resume handles haven't all been used, `step()` does
-  nothing** and returns `Poll::Pending`. The UI can call `step()` every frame without tracking the resume handles'
-  state itself.
-- **Otherwise it polls the game future once,** after setting the status to `InProgress` if this is the first `step()`
-  (the status was `NotStarted` until now). Within that single poll the game runs as far as it can: through any
-  number of phases, and any number of emits and requests whose listeners and handlers resume immediately, until it
-  either:
-  - reaches an emit or a request where some listener or the handler keeps its resume handle, so the future returns
+- **If the game is waiting for an event and its resume handle is still alive, `step()` does nothing** and returns
+  `Poll::Pending`. It tells from the `State`'s [strong count](./coroutines.md#the-strong-count), without borrowing
+  anything. The UI can call `step()` every frame without tracking the resume handle's state itself.
+- **Otherwise it polls the game future once,** after setting the status to `InProgress` if it wasn't already: on the
+  first `step()` (the status was `NotStarted`), and once an event's resume handle is gone. Within that single poll the
+  game runs as far as it can: through any number of phases, and any number of emits whose handlers answer immediately,
+  until it either:
+  - reaches an emit whose handler keeps its resume handle, so the future returns
     `Pending` and `step()` returns `Poll::Pending`, or
   - [ends](#ending-the-game), by returning its `Outcome` or with `ctx.game_over(outcome).await`: `step()` drops the
     game future, makes sure the status is `Over` (setting it, with the outcome, if `play` returned), and returns
@@ -64,7 +63,7 @@ It reads the `Registry`'s [status](./coroutines.md#the-games-status) first:
 - Calling `step()` again after it has returned `Poll::Ready(())` panics, as above.
 
 This also removes the [null input](../null_input.md) problem: the first `step()` takes no input, because the game
-always _asks_ for input through a request.
+always _asks_ for input through an event.
 
 **Decided: `try_step()` returns an error where `step()` would refuse to run.** A UI that would rather branch than
 panic (say, to show a "game over" or crash screen from the same place it steps) calls `try_step()` instead:
@@ -80,7 +79,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 /// Why `Host::try_step` refused to run the game.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum StepError {
-   /// The game is poisoned, by a panic or an abandoned request. `Display` gives the poisoned-game message.
+   /// The game is poisoned, by a panic or by awaiting a foreign future. `Display` gives the poisoned-game message.
    Poisoned,
    /// The game is over: an earlier step returned `Poll::Ready(())`.
    GameOver,
@@ -111,16 +110,16 @@ impl<G: Game> Host<G> {
 
 ## When something panics
 
-**Decided:** a panic anywhere in the game (`play`, a hook, a phase body, an event listener, or a
-request handler, all of which run inside `step()`) **propagates** out of `step()` to the UI loop, and **poisons** the
+**Decided:** a panic anywhere in the game (`play`, a hook, a phase body, or an event handler, all of
+which run inside `step()`) **propagates** out of `step()` to the UI loop, and **poisons** the
 `Host`.
 
 - While polling, `step()` holds a small guard. If the guard is dropped during an unwind (`std::thread::panicking()`), it
-  sets the `Registry`'s status to `Poisoned`. No `catch_unwind` and no `UnwindSafe` bounds are involved.
+  sets the `State`'s status to `Poisoned`. No `catch_unwind` and no `UnwindSafe` bounds are involved.
 - Every later `step()` panics immediately with the [poisoned-game message](./coroutines.md#the-games-status), instead
   of Rust's own "`async fn` resumed after panicking".
 - `host.is_poisoned() -> bool` lets the UI check up front, e.g. to switch to an error screen. It is `true` whenever
-  the status is `Poisoned`, including straight after a request is abandoned, before the next `step()`. `try_step()`
+  the status is `Poisoned`, including after the `step()` that poisoned it. `try_step()`
   returns `Err(StepError::Poisoned)` in the same cases, instead of panicking.
 - Reading the game value (`host.game()`) is still allowed after poisoning, so a crash screen can show the
   last known state. The state may be partway through an update, which the docs will point out. Any `Ref`/`RefMut` guards
@@ -128,8 +127,7 @@ request handler, all of which run inside `step()`) **propagates** out of `step()
 - A UI that wants to recover (say, return to the main menu) can wrap `step()` in `std::panic::catch_unwind` itself,
   drop the poisoned `Host`, and create a new one.
 - Hooks are not isolated from each other: catching a panic in one hook and carrying on with the next would run the
-  chain on a half-updated game value, after the panicking hook had already consumed its `next`. Event listeners aren't
-  either: one that panics stops the listeners after it from being called.
+  chain on a half-updated game value, after the panicking hook had already consumed its `next`.
 
 With `panic = "abort"`, none of this applies: the process ends at the first panic.
 
@@ -154,7 +152,7 @@ impl<G: Game> game::Ctx<G> {
    /// completes, because `step()` drops the game future instead of polling it again. Returns `!`, so it fits anywhere
    /// a value is expected.
    pub async fn game_over(&mut self, outcome: G::Outcome) -> ! {
-      *self.registry().status.borrow_mut() = Status::Over(outcome);
+      self.0.borrow_mut().status = Status::Over(outcome);
       match std::future::pending::<Infallible>().await {}
    }
 }
@@ -173,7 +171,7 @@ impl<G: Game> Host<G> {
 }
 
 // `borrow_outcome()` borrows it out of `Over`:
-Ref::filter_map(self.registry.status.borrow(), |status| match status {
+Ref::filter_map(self.state.borrow(), |state| match &state.status {
    Status::Over(outcome) => Some(outcome),
    _ => None,
 }).ok()
@@ -189,13 +187,13 @@ Ref::filter_map(self.registry.status.borrow(), |status| match status {
   fits anywhere a value is expected.
 - **The UI sees the end as `Poll::Ready(())`** from the `step()` in which it happened, and from then on
   `host.is_game_over()` is `true`, and `host.borrow_outcome()` (and `host.outcome()`) is `Some`. The game future is
-  dropped then, so `play`'s locals are freed, but the `Registry` lives on in the `Host`: the game value still shows the
+  dropped then, so `play`'s locals are freed, but the `State` lives on in the `Host`: the game value still shows the
   final state, for example the board.
-- **The outcome is borrowed** from the status, like the game value from its `RefCell`: `Over` holds it fully typed, so
-  neither query needs a downcast. `borrow_outcome()` returns a `Ref`, which the UI drops before the next `step()`.
-  `outcome()` copies the outcome out instead, for the common case of a small `Copy` outcome, such as a `Score` or
-  `TicTacToe`'s `Outcome`, so the UI never holds a borrow. A UI that wants to keep an outcome that isn't `Copy` clones
-  it from `borrow_outcome()`.
+- **The outcome is borrowed** from the status, like the game value, through the `State`'s `RefCell`: `Over` holds it
+  fully typed, so neither query needs a downcast. `borrow_outcome()` returns a `Ref`, which the UI drops before the next
+  `step()`. `outcome()` copies the outcome out instead, for the common case of a small `Copy` outcome, such as a `Score`
+  or `TicTacToe`'s `Outcome`, so the UI never holds a borrow. A UI that wants to keep an outcome that isn't `Copy`
+  clones it from `borrow_outcome()`.
 - **Stepping a finished game panics**, with "The game is over and cannot be continued." (`try_step()` returns
   `Err(StepError::GameOver)` instead.) The game side needs no query: once the game has ended, no game code ever runs
   again.
@@ -212,8 +210,7 @@ often as the UI likes, instead of being handed over once by the `step()` that en
 
 ## One suspension at a time
 
-A game waits on at most one event or request at a time, which is why one status is enough. This falls out of the
-borrowing rule: every suspension point takes `&mut game::Ctx`, so two emits or requests can't be in flight at once (e.g.
-inside a `join!`). Several listeners holding resume handles for the same event are still one wait. Simultaneous input
-from several players is modeled as a single request whose response carries everyone's choices, or as sequential
-requests. See [Future work](./future_work.md).
+A game waits on at most one event at a time, which is why one status is enough. This falls out of the borrowing rule:
+every suspension point takes `&mut game::Ctx`, so two emits can't be in flight at once (e.g. inside a `join!`).
+Simultaneous input from several players is modeled as a single event whose response carries everyone's choices, or as
+sequential events. See [Future work](./future_work.md).
