@@ -9,7 +9,6 @@ pub mod event;
 pub mod game;
 pub mod host;
 pub mod phase;
-pub mod request;
 
 /// Type alias for a pinned, boxed [`Future`] that lives at least as long as `'a`.
 /// This is used to store [`Event`] listeners in such a way that the [`Host`] can visit listeners

@@ -9,8 +9,8 @@ use std::rc::Rc;
 mod ctx;
 pub use ctx::Ctx;
 
-mod registry;
-pub use registry::Registry;
+mod state;
+pub use state::State;
 
 mod status;
 pub use status::Status;
@@ -31,11 +31,11 @@ pub trait Game : Sized + 'static {
     async fn play(ctx : Ctx<Self>) -> Self::Outcome;
 }
 
-/// Trait providing a way to modify the [`Registry`] prior to starting the game.
+/// Trait providing a way to modify the [`State`] prior to starting the game.
 pub trait SetUp : Game {
-    /// Called automatically during [`Host::new`] to hand the [`Game`] a registry, allowing it to
+    /// Called automatically during [`Host::new`] to hand the [`Game`] its state, allowing it to
     /// register [`Phase`] hooks.
-    fn set_up(&mut self, _registry: &mut Registry<Self>) { }
+    fn set_up(&mut self, _state: &mut State<Self>) { }
 }
 
 /// Trait which wraps [`SetUp`] and provides a fallible [`try_set_up`](Self::try_set_up) function.
@@ -44,15 +44,15 @@ pub trait TrySetUp : SetUp {
     type Error : Debug + 'static;
 
     /// Same as [`SetUp::set_up`], but can fail.
-    fn try_set_up(&mut self, registry: &mut Registry<Self>) -> Result<(), Self::Error>;
+    fn try_set_up(&mut self, state: &mut State<Self>) -> Result<(), Self::Error>;
 }
 
 impl<G> SetUp for G
 where
     G : TrySetUp,
 {
-    fn set_up(&mut self, registry: &mut Registry<Self>) {
-        self.try_set_up(registry)
+    fn set_up(&mut self, state: &mut State<Self>) {
+        self.try_set_up(state)
             .unwrap_or_else(|e|
                 panic!("Failed to set up '{}' game: {e:?}", type_name::<G>()))
     }

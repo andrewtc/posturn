@@ -2,12 +2,13 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::cell::RefCell;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
-use crate::game::{Ctx, Game, Registry, SetUp, TrySetUp};
+use crate::game::{Ctx, Game, SetUp, State, TrySetUp};
 
 /// Error returned by [`Host::try_advance`] .
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -36,7 +37,7 @@ pub struct Host<G>
 where
     G: Game,
 {
-    _registry: Rc<Registry<G>>,
+    _state: Rc<RefCell<State<G>>>,
     play: Option<Pin<Box<dyn Future<Output = G::Outcome>>>>,
     poisoned: bool,
 }
@@ -52,9 +53,9 @@ where
         G: SetUp,
     {
         // Set up the game.
-        let mut registry = Registry::new();
-        game.set_up(&mut registry);
-        Self::from_raw_parts(game, registry)
+        let mut state = State::new();
+        game.set_up(&mut state);
+        Self::from_raw_parts(game, state)
     }
 
     /// Same as [`SetUp`] but returns an error if the [`Game`] could not be created.
@@ -64,24 +65,24 @@ where
         G: TrySetUp,
     {
         // Set up the game.
-        let mut registry = Registry::new();
-        game.try_set_up(&mut registry)?;
-        Ok(Self::from_raw_parts(game, registry))
+        let mut state = State::new();
+        game.try_set_up(&mut state)?;
+        Ok(Self::from_raw_parts(game, state))
     }
 
-    fn from_raw_parts(game : G, mut registry : Registry<G>) -> Self {
-        registry.game = Some(game.into());
+    fn from_raw_parts(game : G, mut state : State<G>) -> Self {
+        state.game = Some(game.into());
 
-        // Freeze the Registry so that it can only be accessed via a Ctx or the Host.
-        let registry = Rc::new(registry);
-        let ctx = Ctx(Rc::clone(&registry));
+        // Freeze the State so that it can only be accessed via a Ctx or the Host.
+        let state = Rc::new(RefCell::new(state));
+        let ctx = Ctx(Rc::clone(&state));
 
         // Create the Future for the game, but don't poll it just yet.
         // The first call to Host::step will start the game.
         let play = Box::pin(G::play(ctx));
 
         Self {
-            _registry: registry,
+            _state: state,
             play: Some(play),
             poisoned: false,
         }

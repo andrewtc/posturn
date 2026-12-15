@@ -8,8 +8,6 @@
 /// Marker `trait` for an event payload that can be yielded from a game.
 /// Every type of event that can be emitted from a running game **must** implement this `trait`.
 pub trait Event : 'static {
-    /// The type used to represent the precedence of listeners for this [`Event`].
-    /// Each listener is registered with a priority and listeners are processed in **descending order**.
-    /// In other words, a listener with the highest priority always handles the [`Event`] first.
-    type Priority: Ord + 'static;
+    /// The expected type of input after this [`Event`] has been emitted.
+    type Response: 'static;
 }

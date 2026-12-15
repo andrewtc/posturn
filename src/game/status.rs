@@ -16,19 +16,10 @@ where
     /// The [`Host`](crate::host::Host) has called [`Host::step`](crate::host::Host::step) and it is currently advancing.
     InProgress,
 
-    /// The [`Game`] is paused waiting for an [`Event`](crate::event::Event) to be processed by the host application.
-    Paused {
+    /// The [`Game`] is paused waiting for the host application to respond to an [`Event`](crate::event::Event) before continuing.
+    Waiting {
         /// The name of the [`Event`](crate::event::Event) that the [`Game`] is awaiting, for debugging purposes.
         event_name: &'static str,
-
-        /// The number of [`Resume`](crate::event::Resume) handles being awaited. The [`Game`] will **not** continue until this reaches zero.
-        resume_count: usize
-    },
-
-    /// The [`Game`] is paused waiting for the response to a pending [`Request`](crate::request::Request) from the host application.
-    Waiting {
-        /// The name of the [`Request`](crate::request::Request) that the [`Game`] is awaiting, for debugging purposes.
-        request_name: &'static str
     },
 
     /// The [`Game`] is over, i.e. it has finished with an [`Outcome`](Game::Outcome).
