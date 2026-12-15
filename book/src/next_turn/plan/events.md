@@ -194,7 +194,7 @@ struct Handler<E: Event, G: Game> {
 
 /// A handler's callback, with the type of its closure erased. `Fn`, not `FnMut`, so that it can be called through the
 /// shared `Rc` its handler lives in; state it needs to change belongs in the UI's own state.
-type Callback<E, G> = dyn Fn(host::Ctx<'_, G>, &E, Resume<E, G>);
+type Callback<E, G> = dyn Fn(host::Ctx<'_, G>, &E, Resume<E>);
 ```
 <!-- SPDX-SnippetEnd -->
 

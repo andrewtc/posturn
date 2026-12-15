@@ -55,7 +55,7 @@ flowchart LR
         Game["Game"]
     end
     subgraph event ["posturn::event"]
-        EventResume["event::Resume#lt;E, G#gt;"]
+        EventResume["event::Resume#lt;E#gt;"]
         Event["Event"]
     end
 
@@ -156,7 +156,7 @@ classDiagram
   time (each returning a handle), reads the game value through `game()` between steps, and calls `step()` to advance the
   game. There is no `game_mut()`: the UI can't change the game. `game()` and `status()` take `&self`, while `step()` and
   `on_event` take `&mut self`, so the UI can't hold a borrow across any of them. `step()` reads the `State`'s status,
-  and the [strong count](./coroutines.md#the-strong-count) of its `Rc`, to decide whether to poll; once that is
+  and [polls](./coroutines.md#waiting-by-polling) unless the game is over or poisoned; once that is
   `Poisoned` (`is_poisoned()`), every later `step()` panics. `status()` borrows the status itself, read-only, and
   `try_step()` returns a `StepError` where `step()` would panic. See [`Host` and contexts](./host.md), [Handing control
   to the UI](./ui_handlers.md), and [Driving the game](./driving.md).
@@ -319,7 +319,7 @@ classDiagram
 
     class Callback["-Callback#lt;E, G#gt;"] {
         <<type = dyn Fn>>
-        #40;host::Ctx#lt;'_, G#gt;, &E, Resume#lt;E, G#gt;#41;
+        #40;host::Ctx#lt;'_, G#gt;, &E, Resume#lt;E#gt;#41;
     }
 
     class Def["-Def#lt;E, G#gt;"] {
@@ -344,13 +344,12 @@ How `Resume` holds the game until the event is answered is drawn under [Under th
 hood](./coroutines.md#eventresume). See also [Events](./events.md) and [Handing control to the UI](./ui_handlers.md).
 
 **Who keeps what alive.** Each handler is owned by exactly one `Rc`, held by its `Handle`; the definition refers to it
-through a `Weak`. An `event::Resume` keeps no handler alive: it holds a clone of the `State`'s `Rc`, which `step()`
-counts, and never borrows it.
+through a `Weak`. An `event::Resume` keeps no handler alive, and not the `State` either: it holds only its response
+slot.
 
 - **`Event`** (trait). Declares a type as an event. `ctx.emit(ev).await` resolves to `Some` of its associated `Response`
   (`()` for an event that only tells the host something), or to `None` if nobody answered. The private types here also
-  have a `G`, the game type, because handlers receive a `host::Ctx<'_, G>`, and so does `event::Resume`, which holds the
-  `State`; `Event` doesn't.
+  have a `G`, the game type, because handlers receive a `host::Ctx<'_, G>`; `Event` and `event::Resume` don't.
 - **`event::Def<E, G>`** (private). The definition of event `E`: a `Weak` reference to its one handler, dead if there
   is none. `insert` panics if the handler is still alive, and otherwise stores the new one and returns the handle that
   owns it. Stored in the `State`'s `defs_by_type`, keyed by its own type. See [Definitions](./events.md#definitions).
@@ -358,13 +357,13 @@ counts, and never borrows it.
   dropping it frees the handler and its callback, and the way for another. See [Handles](./events.md#handles).
 - **`event::Handler<E, G>`** (private). The registered handler: its callback, stored in place.
 - **`event::Callback<E, G>`** (private type alias). The handler's callback with its closure type erased: `dyn
-  Fn(host::Ctx<'_, G>, &E, Resume<E, G>)`. `Fn`, not `FnMut`, so it can be called through the handler's shared `Rc`
+  Fn(host::Ctx<'_, G>, &E, Resume<E>)`. `Fn`, not `FnMut`, so it can be called through the handler's shared `Rc`
   without a `RefCell`; state belongs in the UI's own state, not in the callback.
-- **`event::Resume<E, G>`.** What the handler receives: a clone of the `State`'s `Rc`, which it never borrows, and a
-  typed slot for the response, shared with `emit`. Neither `Clone` nor `Copy`. `with(response)`, or `with_default()`
-  when the `Response` implements `Default`, answers the event, filling the slot; `ignore()`, or dropping it, leaves the
-  slot empty, so `emit` resolves to `None`. Either way the game continues once it is gone. If the game future is already
-  gone, `with` and `with_default` return `Err(response)`.
+- **`event::Resume<E>`.** What the handler receives: a typed slot for the response, shared with `emit`, and nothing
+  else. Neither `Clone` nor `Copy`. `with(response)`, or `with_default()` when the `Response` implements `Default`,
+  answers the event, filling the slot; `ignore()`, or dropping it, leaves the slot empty, so `emit` resolves to `None`.
+  Either way the game continues once it is gone, which `emit` sees from the slot's strong count. If the game future is
+  already gone, `with` and `with_default` return `Err(response)`.
 
 ## `posturn::phase`
 

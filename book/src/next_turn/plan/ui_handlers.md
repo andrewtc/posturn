@@ -28,8 +28,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 ```rust,ignore
 let mut host = Host::new(Rpg::from_save(&save)); // Host<Rpg>
 
-// The handler gets the event by reference, and an `event::Resume<E, G>`. This event's `Response` is `()`.
-let walk = host.on_event(|ctx: host::Ctx<'_, Rpg>, ev: &PartyMovedEvent, resume: event::Resume<_, _>| {
+// The handler gets the event by reference, and an `event::Resume<E>`. This event's `Response` is `()`.
+let walk = host.on_event(|ctx: host::Ctx<'_, Rpg>, ev: &PartyMovedEvent, resume: event::Resume<_>| {
    ui.borrow_mut().start_walk_animation(ev.direction, resume); // Later: let _ = resume.with_default();
 });
 
@@ -41,7 +41,7 @@ let prompt = host.on_event(|ctx: host::Ctx<'_, Rpg>, _: &PartyInputEvent, resume
 <!-- SPDX-SnippetEnd -->
 
 - `on_event<E: Event>(&mut self, F) -> Handle`, where the callback is
-  `F: Fn(host::Ctx<'_, G>, &E, event::Resume<E, G>) + 'static`. **It panics if `E` already has a handler** whose
+  `F: Fn(host::Ctx<'_, G>, &E, event::Resume<E>) + 'static`. **It panics if `E` already has a handler** whose
   handle is still alive.
 
 The game can't register one: `State` and `game::Ctx` have no `on_event`. To change what happens around an event from
@@ -185,8 +185,8 @@ notifications the UI doesn't present.
 
 `emit` looks up the event's [definition](./events.md#definitions), sets the `State`'s
 [status](./coroutines.md#the-games-status) to say what the game is waiting on, releases the `State`, calls the
-handler, and then waits until its resume handle is gone, which the [strong count](./coroutines.md#the-strong-count)
-shows, before taking the response, if there is one:
+handler, and then [waits, by being polled](./coroutines.md#waiting-by-polling), until the resume handle is gone, before
+taking the response, if there is one:
 
 <!--
 SPDX-SnippetBegin
@@ -208,30 +208,21 @@ impl<G: Game> game::Ctx<G> {
       };
       let Some(handler) = handler else { return None }; // Nobody handles it: no suspension.
 
-      // The `Resume` holds a clone of the `State`'s `Rc`, and shares the response slot with `emit`.
+      // The `Resume` holds nothing but the other end of the response slot.
       let slot = Rc::new(Cell::new(None));
-      (handler.callback)(self.host_ctx(), &event, event::Resume::new(Rc::clone(&self.0), Rc::clone(&slot)));
+      (handler.callback)(self.host_ctx(), &event, event::Resume::new(Rc::clone(&slot)));
       drop(handler); // The handler may be unregistered while the game waits.
 
-      self.wait().await;
+      // Ready on the first poll if the handler answered or let go inside the callback; otherwise `Pending` at every
+      // poll until the `Resume` is gone.
+      poll_fn(|_| if Rc::strong_count(&slot) > 1 { Poll::Pending } else { Poll::Ready(()) }).await;
+      self.0.borrow_mut().status = Status::InProgress;
       slot.take() // Empty if the handler let the event go unanswered.
-   }
-
-   /// Waits until the resume handle is gone. If it already is (the handler answered at once), sets `InProgress` and
-   /// doesn't yield at all; otherwise `step()` sets `InProgress` once it is, and polls again.
-   async fn wait(&mut self) {
-      if Rc::strong_count(&self.0) == RC_BASELINE {
-         self.0.borrow_mut().status = Status::InProgress;
-         return;
-      }
-      poll_fn(|_| match self.0.borrow().status {
-         Status::InProgress => Poll::Ready(()),
-         _ => Poll::Pending,
-      }).await
    }
 }
 ```
 <!-- SPDX-SnippetEnd -->
 
-The `Host` checks the status in [`step()`](./driving.md) to tell whether polling would make progress, and whether
-the game is poisoned. See [Under the hood](./coroutines.md) for the status and the resume handle itself.
+The `Host` checks the status in [`step()`](./driving.md) to tell whether the game is over or poisoned, and, after
+polling, whether a `Pending` came from `emit`. See [Under the hood](./coroutines.md) for the status and the resume
+handle itself.

@@ -45,11 +45,10 @@ It reads the `State`'s [status](./coroutines.md#the-games-status) first:
   is poisoned and cannot be continued. HINT: Is the game awaiting a future that will never return?" A game is
   poisoned by a panic during an earlier `step()`, or by awaiting a future `posturn` didn't create.
 - **If the game is over**, `step()` panics: "The game is over and cannot be continued."
-- **If the game is waiting for an event and its resume handle is still alive, `step()` does nothing** and returns
-  `Poll::Pending`. It tells from the `State`'s [strong count](./coroutines.md#the-strong-count), without borrowing
-  anything. The UI can call `step()` every frame without tracking the resume handle's state itself.
-- **Otherwise it polls the game future once,** after setting the status to `InProgress` if it wasn't already: on the
-  first `step()` (the status was `NotStarted`), and once an event's resume handle is gone. Within that single poll the
+- **Otherwise it polls the game future once,** after setting the status to `InProgress` on the first `step()` (the
+  status was `NotStarted`). While the game waits for an event, `emit` itself [checks at each
+  poll](./coroutines.md#waiting-by-polling) whether the resume handle is gone, and returns `Pending` at once if it
+  isn't, so the UI can call `step()` every frame without tracking the resume handle itself. Within that single poll the
   game runs as far as it can: through any number of phases, and any number of emits whose handlers answer immediately,
   until it either:
   - reaches an emit whose handler keeps its resume handle, so the future returns
@@ -57,9 +56,9 @@ It reads the `State`'s [status](./coroutines.md#the-games-status) first:
   - [ends](#ending-the-game), by returning its `Outcome` or with `ctx.game_over(outcome).await`: `step()` drops the
     game future, makes sure the status is `Over` (setting it, with the outcome, if `play` returned), and returns
     `Poll::Ready(())`.
-- **If the future returns `Pending` while the status is still `InProgress`**, the game awaited something posturn did not
-  create (a timer, a channel, another executor's future). `step()` poisons the game and panics: with a no-op waker,
-  nothing could ever wake it.
+- **If the future returns `Pending` while the status is `InProgress`** (rather than `Waiting`), the game awaited
+  something posturn did not create (a timer, a channel, another executor's future). `step()` poisons the game and
+  panics: with a no-op waker, nothing could ever wake it.
 - Calling `step()` again after it has returned `Poll::Ready(())` panics, as above.
 
 This also removes the [null input](../null_input.md) problem: the first `step()` takes no input, because the game

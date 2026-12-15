@@ -21,7 +21,7 @@ and the registration [`Handle`](./events.md#handles). `Host` and the host's cont
 **Decided:** `State`, `game::Ctx`, `host::Ctx`, and `Host` are generic over the game type `G: Game`, so that each of
 them can hand out the [game value](./games.md#borrowing-the-game) as a `G`, and so that
 [`ctx.game_over(outcome)`](./driving.md#ending-the-game) and `host.outcome()` deal in the game's own `G::Outcome`,
-checked at compile time. So is the resume handle, which holds the `State`'s `Rc`. The message traits (`Event`,
+checked at compile time. The resume handle is not: it holds only its response slot. The message traits (`Event`,
 `Phase`) are not. The definitions that hold handlers and hooks are, privately, since every
 callback receives a `host::Ctx<'_, G>` or a `game::Ctx<G>`.
 
@@ -217,11 +217,10 @@ Notes:
   of the `State` to the game value (`Ref::map`, `RefMut::map`), and `status()` maps one to the status. Every
   borrow, by users and by `posturn`, follows [the borrowing rule](#the-borrowing-rule), so registering a hook from
   inside a hook, or a handler from the UI between steps, never finds the `State` already borrowed.
-- **Who holds the `Rc`:** the `Host`, the `game::Ctx` inside the game future, and the live resume handle, if any,
-  and nothing else. `step()` reads the strong count to tell whether the resume handle is still alive (see
-  [Under the hood](./coroutines.md#the-strong-count)). Registration handles hold their own handler or hook,
-  never the `State`: a game keeps its hooks' handles in the game value, inside the `State`, so a handle holding
-  the `Rc` would be a cycle that is never freed.
+- **Who holds the `Rc`:** the `Host` and the `game::Ctx` inside the game future, and nothing else. The resume handle
+  holds only its response slot (see [Under the hood](./coroutines.md#waiting-by-polling)). Registration handles hold
+  their own handler or hook, never the `State`: a game keeps its hooks' handles in the game value, inside the `State`,
+  so a handle holding the `Rc` would be a cycle that is never freed.
 - **Each `Def` refers to its registrations through `Weak`s** (each one's handle owns it); see
   [Events](./events.md#definitions) and [Phases and hooks](./phases.md#definitions-and-dispatch).
 

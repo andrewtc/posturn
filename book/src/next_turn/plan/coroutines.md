@@ -15,18 +15,19 @@ this page concerns `emit` alone.
 **Decided:** what the game is doing is recorded in one place, the **[status](#the-games-status)** of its
 [`State`](./host.md#inside-the-state): not started, in progress, waiting on an event's handler, over (with what
 the game ended with), or poisoned. There is no separate pending state per event. `emit` sets the status before calling
-the handler; the resume handle holds a clone of the `State`'s `Rc`, and never borrows it; and `Host::step()` reads the
-status and the `Rc`'s [strong count](#the-strong-count) to decide whether to poll.
+the handler, and back once the resume handle is gone, which it [checks every time it is
+polled](#waiting-by-polling); `Host::step()` reads the status only to tell whether the game is over or poisoned, and
+otherwise polls.
 
 | | |
 | --- | --- |
 | Who is called | the event's handler, if it has one |
-| What it gets | an `event::Resume<E, G>` |
+| What it gets | an `event::Resume<E>` |
 | How the UI lets the game continue | `resume.with(response)` or `resume.with_default()` answers; `resume.ignore()`, or dropping it, doesn't |
 | What flows back | `Option<E::Response>`: `Some` for an answer, `None` for no handler or no answer |
 | Can it go wrong? | no: the game decides what an unanswered event means |
 | Status while waiting | `Waiting { event_name }` |
-| What the game awaits | the strong count falling back to its baseline, then the response, if any, in a slot shared with the `Resume` |
+| What the game awaits | the `Resume` being gone, then the response, if any, from the slot it shared with `emit` |
 
 (The resume handle is not the [registration handle](./events.md#handles), `game::Handle`, which keeps a handler
 alive. A resume handle keeps the _game_ waiting.)
@@ -71,9 +72,8 @@ status: Status<G>,
 isn't there never is, so the outcome belongs inside `Over`, not in a slot of its own that is empty until then. Its type
 is the game's [`Outcome`](./games.md#three-ways-to-end-or-not), whichever way the game ended.
 
-**Decided: the resume handle is generic over the game.** It holds an `Rc<RefCell<State<G>>>`, so `event::Resume<E, G>`
-names the game type too. A handler closure has it inferred; UI code that stores a resume handle names it, as in
-`event::Resume<BattleStartedEvent, Rpg>`.
+**Decided: the resume handle isn't generic over the game.** It holds only its response slot, never the `State`, so it
+is `event::Resume<E>`. UI code that stores one names only the event, as in `event::Resume<BattleStartedEvent>`.
 
 **Decided: the status is public, and read-only.** `game::Status<G>` is a `pub enum`, and
 `Host::status(&self) -> Ref<'_, game::Status<G>>` borrows it, so the UI can show what the game is doing (waiting for
@@ -90,14 +90,13 @@ which event; over, and how) without keeping track of it itself. Only `posturn` c
   registration. The resume handle never borrows the `State`, so answering or dropping it while the `Ref` is alive is
   fine.
 
-`Host::step()` checks it before polling:
+`Host::step()` checks it before polling, and after:
 
 | Status | `step()` |
 | --- | --- |
 | `NotStarted` | sets `InProgress`, then polls the game |
 | `InProgress` | polls the game |
-| `Waiting`, with the resume handle still alive | returns `Poll::Pending` without polling |
-| `Waiting`, with the resume handle gone | sets `InProgress`, then polls the game |
+| `Waiting` | polls the game: `emit` returns `Pending` at once while the resume handle is alive, and carries on once it is gone |
 | `Over` | panics: the game is over |
 | `Poisoned` | panics with one fixed message |
 
@@ -105,10 +104,9 @@ which event; over, and how) without keeping track of it itself. Only `posturn` c
 
 - `Host::new` (or `Host::try_new`) sets `NotStarted`, and the first `step()` sets `InProgress`. Nothing sets
   `NotStarted` again.
-- `emit` sets `Waiting`. If the resume handle is already gone by the time the handler returns, it sets `InProgress`
-  again itself and carries on without suspending.
-- `step()` sets `InProgress` once the strong count shows that the resume handle is gone, and then polls. The resume
-  handle itself never touches the status.
+- `emit` sets `Waiting`, and `InProgress` again once it finds the resume handle gone: straight away if the handler
+  answered or let go inside the callback, without suspending, or at a later poll. The resume handle itself never
+  touches the status.
 - [`ctx.game_over(outcome)`](./driving.md#ending-the-game) sets `Over(outcome)`, which nothing changes again.
   (`step()` checks for it right after polling, so the `step()` in which the game ends returns `Poll::Ready(())`
   instead of panicking.)
@@ -127,32 +125,32 @@ it adds nothing; a foreign future leaves the game waiting forever, which the hin
 
 Phases never touch the status.
 
-## The strong count
+## Waiting by polling
 
-**Decided: `step()` tells whether the resume handle is alive from the strong count of the `State`'s `Rc`.** Exactly
-three kinds of owner ever hold that `Rc`:
+**Decided: `step()` doesn't decide whether the game can continue. It polls, and `emit` decides.** `emit` and the
+`event::Resume` share one response slot, `Rc<Cell<Option<E::Response>>>`, and nothing else. While the game waits,
+every poll reaches `emit`'s own check of the slot's strong count:
 
-- the `Host`;
-- the `game::Ctx`, inside the game future, for as long as the game future exists;
-- the live `event::Resume`, if there is one.
+- **2:** the `Resume` is still alive, so `emit` returns `Pending`, and the status stays `Waiting`;
+- **1:** the `Resume` is gone, answered or not, so `emit` sets `InProgress` and takes what is in the slot.
 
-So while the game is suspended, the **baseline** is 2, and `step()` polls a `Waiting` game only once the count is back
-to it. Nothing counts anything by hand, and the resume handle has no `Drop` impl of its own: dropping it just drops an
-`Rc`.
+So `step()` polls whenever the game is neither over nor poisoned, and tells the two kinds of `Pending` apart by the
+status: `Waiting` means the UI still holds the resume handle, and `InProgress` means the game awaited something
+`posturn` didn't create.
 
-- **The baseline lives in one place,** a crate-private constant, `RC_BASELINE`, with a comment listing the owners
-  above; both `step()` and `emit`'s own wait read it. Any new owner of the `Rc` has to be added there, or `step()`
-  would wait forever.
-- **Registration handles never hold the `Rc`** (see [Inside the `State`](./host.md#inside-the-state)): a held
-  handler's handle would otherwise keep the game waiting, and one stored in the game value would be a cycle.
-- **A resume handle keeps the `State` alive.** If the UI keeps one after dropping the `Host`, the game value lives
-  until it drops that too. Nothing else happens: there is no `Host` left to step the game.
+- **Nothing counts the owners of the `State`.** Only the `Host` and the `game::Ctx` hold the `State`'s `Rc`. The resume
+  handle holds only its slot, and registration handles only their own handler or hook (see [Inside the
+  `State`](./host.md#inside-the-state)), so neither can keep the game waiting, or form a cycle through the game value.
+- **The resume handle has no `Drop` impl.** Dropping it just drops its end of the slot, which is what `emit` sees.
+- **Polling while waiting is cheap.** Each `step()` goes down through the phases the game is in to `emit`'s check, and
+  comes back `Pending`: no game code runs, and nothing is borrowed. The UI can call `step()` every frame without
+  tracking the resume handle itself.
 
 ## `event::Resume`
 
 An event ends in one of two ways: an answer, or none. The answer travels through a slot that `emit` creates and shares
-with the `event::Resume`: the [strong count](#the-strong-count) only says whether to poll, while the slot carries the
-`E::Response`, fully typed, or stays empty. The slot is outside the `State` on purpose: a UI may answer while it holds
+with the `event::Resume`: the slot's strong count says whether the `Resume` is gone, and its contents are the
+`E::Response`, fully typed, or nothing. The slot is outside the `State` on purpose: a UI may answer while it holds
 `host.game()`, so answering must not borrow the `State`.
 
 <!--
@@ -162,14 +160,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// `posturn::event::Resume`. Handed to the handler registered with `Host::on_event`. Neither `Clone` nor `Copy`.
-pub struct Resume<E: Event, G: Game> {
-   /// Counted by `step()`; never borrowed. Only `emit` creates a `Resume`, from the `game::Ctx`'s own `Rc`.
-   _state: Rc<RefCell<State<G>>>,
-   /// Shared with `emit`, which takes the response out once the game is polled again.
+pub struct Resume<E: Event> {
+   /// Shared with `emit`, which takes the response out once this handle is gone. Only `emit` creates a `Resume`.
    response: Rc<Cell<Option<E::Response>>>,
 }
 
-impl<E: Event, G: Game> Resume<E, G> {
+impl<E: Event> Resume<E> {
    /// Answers the event: `emit` resolves to `Some(response)`. Consumes the resume handle, so an event is answered at
    /// most once, and dropping it lets the game continue.
    ///
@@ -191,7 +187,8 @@ impl<E: Event, G: Game> Resume<E, G> {
    pub fn ignore(self) {}
 }
 
-// In `emit`, once `step()` polls the game again: an empty slot means the handler let the event go unanswered.
+// In `emit`, at each poll: a strong count of 1 means the `Resume` is gone. An empty slot means it went unanswered.
+poll_fn(|_| if Rc::strong_count(&slot) > 1 { Poll::Pending } else { Poll::Ready(()) }).await;
 let response: Option<E::Response> = slot.take();
 ```
 <!-- SPDX-SnippetEnd -->
@@ -220,11 +217,10 @@ classDiagram
 
     class Callback["-Callback#lt;E, G#gt;"] {
         <<type = dyn Fn>>
-        #40;host::Ctx#lt;'_, G#gt;, &E, Resume#lt;E, G#gt;#41;
+        #40;host::Ctx#lt;'_, G#gt;, &E, Resume#lt;E#gt;#41;
     }
 
-    class Resume["Resume#lt;E, G#gt;"] {
-        -_state: Rc#lt;RefCell#lt;State#lt;G#gt;#gt;#gt;
+    class Resume["Resume#lt;E#gt;"] {
         -response: Rc#lt;Cell#lt;Option#lt;E::Response#gt;#gt;#gt;
         +with(response: E::Response) Result#lt;#40;#41;, E::Response#gt;
         +with_default() Result#lt;#40;#41;, E::Response#gt;
@@ -257,12 +253,12 @@ The resume handle is neither `Clone` nor `Send`: there is exactly one per `emit`
 ### Handles that outlive their `Host`
 
 **Decided:** any handle can outlive its game, for example when the UI starts a new game while still holding the old
-turn's prompt, or a screen that still holds its handles. A registration handle keeps alive only its own registration;
-a resume handle also keeps the old `State` alive, but with no `Host` left, nothing steps it, so nothing breaks:
+turn's prompt, or a screen that still holds its handles. A registration handle keeps alive only its own registration,
+and a resume handle only its response slot. Nothing steps the old game, so nothing breaks:
 
 | Leftover handle | What happens |
 | --- | --- |
-| `event::Resume` dropped, or `ignore()` | drops its `Rc`, which frees the old `State` |
+| `event::Resume` dropped, or `ignore()` | frees its slot; the old `State` went with its `Host` |
 | `resume.with(response)` or `with_default()` | returns `Err(response)`: the response is handed back instead of being silently discarded |
 | `Handle` dropped | frees its handler or hook; the definition that referred to it is already gone |
 

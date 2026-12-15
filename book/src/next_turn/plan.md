@@ -34,7 +34,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
    the body middleware-style: they can change the phase, post-process its output, or replace the body. Phases never
    yield to the host by themselves. (See [Phases and hooks](./plan/phases.md).)
 5. **The UI answers.** The UI registers plain (non-`async`) callbacks on the `Host`: at most one handler per event type,
-   with `on_event`. Each receives an `event::Resume<E, G>`, which keeps the game waiting until the UI answers with
+   with `on_event`. Each receives an `event::Resume<E>`, which keeps the game waiting until the UI answers with
    `with(response)` or `with_default()`, or lets it go with `ignore()`. (See [Handing control to the
    UI](./plan/ui_handlers.md).)
 

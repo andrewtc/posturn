@@ -342,7 +342,7 @@ implementors see nothing.
   are gone, replaced by individual [event types](./events.md) (and [phase types](./phases.md)). What
   remains is the game type itself: `Host<G>`, `State<G>`, `game::Ctx<G>`, `host::Ctx<'_, G>`, and
   `phase::Next<P, G>` all name it, so that `game()` returns a `G`, and `ctx.game_over(outcome)` takes a
-  `G::Outcome`. So does the resume handle, which holds the `State`. The message traits don't depend on it.
+  `G::Outcome`. The message traits and the resume handle don't depend on it.
 - **Code that runs inside the game names the game, or is generic over it.** The RPG's helpers take
   `&mut game::Ctx<Rpg>`. A helper meant for any game, such as a reusable minigame or a mod's hooks, is generic:
   `async fn play<G: Game>(ctx: &mut game::Ctx<G>)`. It then can't name the game's fields, or call `game_over` unless it

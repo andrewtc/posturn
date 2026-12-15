@@ -192,7 +192,7 @@ let mut overworld_screen = OverworldScreen::open(&mut host, &ui);
 let mut battle_screen = None;
 
 loop {
-   host.step(); // No-op while the UI still holds a resume handle.
+   host.step(); // Returns `Pending` at once while the UI still holds a resume handle.
 
    // Switch screens between steps. The UI can't register handlers from inside a callback, which can't reach the
    // `Host`; so the battle-start handler keeps its `event::Resume` unanswered, and the game waits here until the
