@@ -71,7 +71,7 @@ where
     }
 
     fn from_raw_parts(game : G, mut state : State<G>) -> Self {
-        state.game = Some(game.into());
+        state.game = Some(game);
 
         // Freeze the State so that it can only be accessed via a Ctx or the Host.
         let state = Rc::new(RefCell::new(state));

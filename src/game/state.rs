@@ -23,7 +23,7 @@ where
     pub(crate) fn new() -> Self {
         Self {
             game: None,
-            status: Status::NotStarted.into(),
+            status: Status::NotStarted,
             defs_by_type: HashMap::new(),
         }
     }
