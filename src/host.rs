@@ -2,13 +2,16 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
-use crate::game::{Ctx, Game, SetUp, State, TrySetUp};
+use crate::game::{self, Game, SetUp, State, TrySetUp};
+
+mod ctx;
+pub use ctx::Ctx;
 
 /// Error returned by [`Host::try_advance`] .
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -37,7 +40,7 @@ pub struct Host<G>
 where
     G: Game,
 {
-    _state: Rc<RefCell<State<G>>>,
+    state: Rc<RefCell<State<G>>>,
     play: Option<Pin<Box<dyn Future<Output = G::Outcome>>>>,
     poisoned: bool,
 }
@@ -75,14 +78,14 @@ where
 
         // Freeze the State so that it can only be accessed via a Ctx or the Host.
         let state = Rc::new(RefCell::new(state));
-        let ctx = Ctx(Rc::clone(&state));
+        let ctx = game::Ctx(Rc::clone(&state));
 
         // Create the Future for the game, but don't poll it just yet.
         // The first call to Host::step will start the game.
         let play = Box::pin(G::play(ctx));
 
         Self {
-            _state: state,
+            state,
             play: Some(play),
             poisoned: false,
         }
@@ -128,6 +131,11 @@ where
     pub fn advance(&mut self) -> Poll<G::Outcome> {
         self.try_advance()
             .unwrap_or_else(|error| panic!("Failed to advance Host: {}", error))
+    }
+
+    /// Borrows the game immutably through the [`Host`], allowing the host application to read [`Game`] state.
+    pub fn game(&self) -> Ref<'_, G> {
+        Ref::map(self.state.borrow(), State::game)
     }
 
     /// Returns `true` if the [`Host`] can no longer be advanced due to being poisoned.
