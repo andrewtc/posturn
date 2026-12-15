@@ -65,17 +65,16 @@ lint (the namesakes don't trigger it).
      upgrades, hands over to the next live hook, and calls the body at the end;
    - `game::Ctx::run`, which freezes the definition's list (or an empty one), and calls `forward`.
 8. **`posturn::event`, part 2:**
-   - the private `event::Callback<E, G>` alias, `dyn Fn(host::Ctx<'_, G>, &E, Resume<E, G>)`, `event::Handler<E, G>`
+   - the private `event::Callback<E, G>` alias, `dyn Fn(host::Ctx<'_, G>, &E, Resume<E>)`, `event::Handler<E, G>`
      (the callback in place), and `event::Def<E, G>` (one `Weak` handler, with an `insert` that panics while the
      current handler is alive);
-   - `event::Resume<E, G>` (a clone of the `State`'s `Rc`, never borrowed, and a shared
-     `Rc<Cell<Option<E::Response>>>` slot; neither `Clone` nor `Copy`; no `Drop` impl), whose `with` fills the slot,
-     or returns `Err(response)` once the game future is gone, and whose `with_default`, where `E::Response: Default`,
-     calls `with(Default::default())`, and whose `ignore` drops it, leaving the slot empty;
-   - `RC_BASELINE`, the crate-private strong count with no resume handle alive (2: the `Host` and the `game::Ctx`);
+   - `event::Resume<E>` (nothing but a shared `Rc<Cell<Option<E::Response>>>` slot; neither `Clone` nor `Copy`; no
+     `Drop` impl), whose `with` fills the slot, or returns `Err(response)` once the game future is gone, and whose
+     `with_default`, where `E::Response: Default`, calls `with(Default::default())`, and whose `ignore` drops it,
+     leaving the slot empty;
    - `game::Ctx::emit`, returning `Option<E::Response>`, which returns `None` at once if there is no live handler,
-     and otherwise sets `Waiting`, releases the `State`, calls the handler, waits only if the strong count is above
-     the baseline (otherwise setting `InProgress` itself), and takes what is in the slot.
+     and otherwise sets `Waiting`, releases the `State`, calls the handler, returns `Pending` at every poll while
+     the slot's strong count shows the `Resume` alive, then sets `InProgress` and takes what is in the slot.
 9. **`posturn::host`, part 2** (`host.rs`): `Host<G: Game>` with:
    - `new(game: G)`, for `G: SetUp`: runs `set_up` on a fresh `State`, moves the game value into it and it into an
      `Rc`, creates the `game::Ctx`, and boxes `G::play(ctx)`;
@@ -84,11 +83,10 @@ lint (the namesakes don't trigger it).
    - `on_event` (`&mut self`): boxes the callback, inserts it into its definition (creating the definition if
      needed), and returns a handle;
    - `status()`, borrowing the `State`'s status read-only, as a `Ref<'_, game::Status<G>>`;
-   - `try_step` (returning `Result<Poll<()>, StepError>`, with `StepError::{Poisoned, GameOver}`, whose `Display`
-     is the panic message), and `step`, which unwraps it; `try_step` reads the `State`'s status and strong count,
-     with the not-started/waiting/poisoned/
-     foreign-`Pending` rules from [Driving the game](./driving.md), setting `Over` with the outcome if
-     the game returns, and returning `Poll::Ready(())` in the step the game ends;
+   - `try_step` (returning `Result<Poll<()>, StepError>`, with `StepError::{Poisoned, GameOver}`, whose `Display` is the
+     panic message), and `step`, which unwraps it; `try_step` reads the `State`'s status, with the
+     not-started/poisoned/over/foreign-`Pending` rules from [Driving the game](./driving.md), setting `Over` with the
+     outcome if the game returns, and returning `Poll::Ready(())` in the step the game ends;
    - `is_game_over()`; `borrow_outcome()`, which borrows from `Over` with `Ref::filter_map`; and `outcome()`, which
      copies it out, only when `G::Outcome: Copy`;
    - poisoning: a drop guard in `step` that sets the status to `Poisoned` during an unwind, and `is_poisoned()`.
@@ -115,7 +113,8 @@ lint (the namesakes don't trigger it).
    - Registering and unregistering hooks from inside a hook (including for the same phase type) doesn't panic.
    - Handles stored in the game value are dropped with the `Host` without panicking.
    - Event and phase definitions are independent, even for the same type.
-   - `step()` is a no-op while a resume handle is held.
+   - `step()` returns `Pending` while a resume handle is held, without running any game code, and the game continues
+     at the first `step()` after it is gone.
    - Answering or ignoring inside the callback doesn't suspend.
    - An event with no handler resolves to `None` without suspending; one whose `event::Resume` is ignored or dropped
      resolves to `None` once the game is polled again, and doesn't poison the game.
@@ -145,7 +144,8 @@ lint (the namesakes don't trigger it).
    - A panicking hook or handler poisons the `Host`: `is_poisoned()` becomes `true`, the next `step()`
      panics with the poisoned-game message, and the game value can still be read.
    - After the `Host` is dropped, `event::Resume::with` and `with_default` return `Err(response)`, and dropping a
-     leftover `event::Resume` or `Handle` doesn't panic; the last leftover resume handle frees the game value.
+     leftover `event::Resume` or `Handle` doesn't panic; dropping the `Host` frees the game value even while a resume
+     handle is held.
    - `compile_fail`: holding `ctx.game_mut()` across `ctx.on_phase(..)`, and `host.game()` or `host.status()` across
      `host.on_event(..)`.
    - A handle dropped straight away triggers the `#[must_use]` warning (a compile-fail doc test under
