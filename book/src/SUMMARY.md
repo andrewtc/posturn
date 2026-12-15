@@ -18,7 +18,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
     - [How the pieces fit](./next_turn/plan/types.md)
     - [Defining a game](./next_turn/plan/games.md)
     - [`Host` and contexts](./next_turn/plan/host.md)
-    - [Events and requests](./next_turn/plan/events.md)
+    - [Events](./next_turn/plan/events.md)
     - [Phases and hooks](./next_turn/plan/phases.md)
     - [Handing control to the UI](./next_turn/plan/ui_handlers.md)
     - [Driving the game](./next_turn/plan/driving.md)

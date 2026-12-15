@@ -33,7 +33,7 @@ pub trait Game: Sized + 'static {
    type Outcome: 'static;
 
    /// The game itself. Called once, after setting up, with the game's one and only `game::Ctx`; nothing runs until the
-   /// first `step()`. Takes no `self`: the game value is in the `Registry` by then, reached with `ctx.game()` and
+   /// first `step()`. Takes no `self`: the game value is in the `State` by then, reached with `ctx.game()` and
    /// `ctx.game_mut()`.
    async fn play(ctx: game::Ctx<Self>) -> Self::Outcome;
 }
@@ -49,13 +49,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 pub mod tic_tac_toe {
-   /// A request: the game can't continue until `player` picks a cell. The UI answers it.
-   pub struct ChooseCellRequest { pub player: Player }
-   impl Request for ChooseCellRequest { type Response = Cell; }
+   /// The game can't continue until `player` picks a cell. The UI answers with the cell.
+   pub struct ChooseCellEvent { pub player: Player }
+   impl Event for ChooseCellEvent { type Response = Cell; }
 
-   /// An event: a piece was placed. The UI may animate it before letting the game continue.
+   /// A piece was placed. The UI may animate it before answering with `()`.
    pub struct PiecePlacedEvent { pub player: Player, pub cell: Cell }
-   impl Event for PiecePlacedEvent { type Priority = (); }
+   impl Event for PiecePlacedEvent { type Response = (); }
 
    /// The game, and everything the UI may look at: the UI reads it with `host.game()`.
    pub struct TicTacToe {
@@ -79,7 +79,8 @@ pub mod tic_tac_toe {
          while !ctx.game().board.is_full() {
             // Each borrow of the game ends with its statement, before the next suspension.
             let player = ctx.game().turn;
-            let cell = ctx.submit(ChooseCellRequest { player }).await; // The UI asks the player.
+            // The UI asks the player. The game can't go on without a cell.
+            let cell = ctx.emit(ChooseCellEvent { player }).await.expect("the UI should answer `ChooseCellEvent`");
             ctx.game_mut().board.place(cell, player);
             ctx.emit(PiecePlacedEvent { player, cell }).await; // The UI animates it.
 
@@ -101,8 +102,8 @@ let mut host = Host::new(TicTacToe::new(3, Player::X)); // Host<TicTacToe>
 <!-- SPDX-SnippetEnd -->
 
 `TicTacToe` needs nothing else to share its state: the UI draws `host.game().board` between steps, answers each
-`ChooseCellRequest` with the cell the player picked, and animates each `PiecePlacedEvent`. Its listeners and handlers
-read the same board through the `host::Ctx` they receive. (Changing a game's behavior from the inside, with phases and
+`ChooseCellEvent` with the cell the player picked, and animates each `PiecePlacedEvent`. Its handlers read the same
+board through the `host::Ctx` they receive. (Changing a game's behavior from the inside, with phases and
 hooks, is shown in the [worked example](./example.md).)
 
 ## Three ways to end (or not)
@@ -128,7 +129,7 @@ The last two mix freely: a game can return its `Outcome` from `play` in the usua
 `ctx.game_over(outcome)` from a hook.
 
 **Decided: one `Outcome` for both ways of ending.** What `play` returns and what `game_over` takes are the same type, so
-once the game is over, the `Registry`'s [status](./coroutines.md#the-games-status) holds it as `Over(G::Outcome)`: fully
+once the game is over, the `State`'s [status](./coroutines.md#the-games-status) holds it as `Over(G::Outcome)`: fully
 typed, with no downcast, and no slot that is empty until the game ends. The `Host` has one query for it,
 `borrow_outcome()` (or `outcome()`, which copies a `Copy` outcome), whichever way the game ended. (A separate, opt-in
 trait for ending from anywhere would make `Over`'s type depend on whether a game implements that trait. Stable Rust can
@@ -159,7 +160,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 /// A game that sets itself up before playing, and always succeeds. What `Host::new` requires.
 pub trait SetUp: Game {
    /// Registers the game's initial hooks. Called once, by `Host::new`, before `play`. Does nothing by default.
-   fn set_up(&mut self, _registry: &mut Registry<Self>) {}
+   fn set_up(&mut self, _state: &mut State<Self>) {}
 }
 
 /// A game whose setup can fail (loading its data, say). What `Host::try_new` requires.
@@ -169,13 +170,13 @@ pub trait TrySetUp: SetUp {
 
    /// Registers the game's initial hooks, or fails. Called once, by `Host::try_new` (or by `Host::new`, through
    /// `set_up`), before `play`.
-   fn try_set_up(&mut self, registry: &mut Registry<Self>) -> Result<(), Self::Error>;
+   fn try_set_up(&mut self, state: &mut State<Self>) -> Result<(), Self::Error>;
 }
 
 /// A game that can fail to set up can still be passed to `Host::new`, which panics if it does.
 impl<G: TrySetUp> SetUp for G {
-   fn set_up(&mut self, registry: &mut Registry<Self>) {
-      self.try_set_up(registry)
+   fn set_up(&mut self, state: &mut State<Self>) {
+      self.try_set_up(state)
          .unwrap_or_else(|error| panic!("Failed to set up '{}' game: {error:?}", type_name::<G>()));
    }
 }
@@ -213,18 +214,18 @@ impl<G: TrySetUp> Host<G> {
 
 `Host::new<G: SetUp>(game: G) -> Host<G>`:
 
-1. Creates an empty `Registry<G>` by value.
-2. Calls `game.set_up(&mut registry)`. The game registers its initial hooks, and can keep their handles in its own
+1. Creates an empty `State<G>` by value.
+2. Calls `game.set_up(&mut state)`. The game registers its initial hooks, and can keep their handles in its own
    fields.
-3. Moves the game value into the `Registry`.
-4. Moves the `Registry` into an `Rc<Registry<G>>`. Nobody can get a `&mut Registry` back out of a shared `Rc`. (Hooks
-   can still be registered: registering one takes only `&self`.)
+3. Moves the game value into the `State`.
+4. Moves the `State` into an `Rc<RefCell<State<G>>>`. From then on it is only borrowed through the `RefCell`,
+   under [the borrowing rule](./host.md#the-borrowing-rule).
 5. Creates the game's one and only `game::Ctx<G>`, wrapping a clone of that `Rc`. The `Host` keeps the other `Rc`.
 6. Calls `G::play` with it, and pins and boxes the future inside the `Host`. Nothing is polled until the first
    [`step()`](./driving.md).
 
-`Host::try_new` does the same, but calls `game.try_set_up(&mut registry)` in step 2, and returns its error, if any,
-before going on. Steps 3 to 6 are shared, in a private `Host::from_raw_parts(game, registry)` that both constructors
+`Host::try_new` does the same, but calls `game.try_set_up(&mut state)` in step 2, and returns its error, if any,
+before going on. Steps 3 to 6 are shared, in a private `Host::from_raw_parts(game, state)` that both constructors
 call.
 
 <!--
@@ -234,20 +235,20 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 // In `Host::new`:
-let mut registry = Registry::new();
-game.set_up(&mut registry);
-registry.game = Some(RefCell::new(game));
-let registry = Rc::new(registry);
-let play = Box::pin(G::play(game::Ctx(Rc::clone(&registry))));
+let mut state = State::new();
+game.set_up(&mut state);
+state.game = Some(game);
+let state = Rc::new(RefCell::new(state));
+let play = Box::pin(G::play(game::Ctx(Rc::clone(&state))));
 ```
 <!-- SPDX-SnippetEnd -->
 
 ## Borrowing the game
 
 **Decided:** the game value is the state the game shares with the host application. `Host::new` moves it into the
-`Registry`, in a `RefCell` of its own, right after `set_up`. From then on it is borrowed **mutably through the game's
-`game::Ctx`**, and **immutably through the `Host`** and through the `host::Ctx` that listeners and handlers receive,
-under [the borrowing rule](./host.md#the-borrowing-rule):
+`State`, right after `set_up`, and the `State` into its one `RefCell`. From then on it is borrowed **mutably
+through the game's `game::Ctx`**, and **immutably through the `Host`** and through the `host::Ctx` that event handlers
+receive, under [the borrowing rule](./host.md#the-borrowing-rule):
 
 <!--
 SPDX-SnippetBegin
@@ -256,6 +257,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 impl<G: Game> game::Ctx<G> {
+   /// `Ref::map` of a borrow of the whole `State`; `game_mut` likewise, with `RefMut::map`.
    pub fn game(&self) -> Ref<'_, G>;
    pub fn game_mut(&self) -> RefMut<'_, G>;
 }
@@ -272,7 +274,7 @@ impl<G: Game> Host<G> {
 ctx.game_mut().turn = player.other();
 // In the UI, between steps:
 ui.draw_board(&host.game().board);
-// In a listener or handler:
+// In an event handler:
 let turn = ctx.game().turn;
 ```
 <!-- SPDX-SnippetEnd -->
@@ -283,19 +285,20 @@ let turn = ctx.game().turn;
   `host.game()` across `step()`.
 - **`set_up` still takes `&mut self`.** It runs before the game is shared, so it changes the game directly; no context
   exists yet that could borrow it.
-- **The game outlives `play`.** It stays in the `Registry` after the game ends, so the UI can show its final state.
+- **The game outlives `play`.** It stays in the `State` after the game ends, so the UI can show its final state.
 - **The UI sees what the game's fields let it see.** Every field is readable by the UI through `game()`, subject to
   Rust's own visibility: a private field can only be read from the game's own module. State the UI should never see
   lives in `play`'s locals instead.
-- **One `RefCell` for the whole game.** Two overlapping borrows, one of them mutable, panic. That is rarely a problem,
-  since a borrow normally lasts one statement; a game made of parts that need borrowing independently can split its
-  state into [modules](../../modules.md) instead, once they exist.
+- **One `RefCell` for the whole `State`.** Two overlapping borrows on the game side, one of them mutable, panic.
+  That is rarely a problem, since a borrow normally lasts one statement; a game made of parts that need borrowing
+  independently can split its state into [modules](../../modules.md) instead, once they exist. A borrow of the game
+  value can never collide with `posturn`'s own: see [the borrowing rule](./host.md#the-borrowing-rule).
 
-## `Registry`
+## `State`
 
-The `Registry<G>` holds all shared state (its fields are
-listed under [Inside the `Registry`](./host.md#inside-the-registry)). It's mostly internal to the `Host`: the user only
-ever sees it as `&mut Registry<Self>` during `set_up`, where its job is registering the game's initial hooks. (With the
+The `State<G>` holds all shared state (its fields are
+listed under [Inside the `State`](./host.md#inside-the-state)). It's mostly internal to the `Host`: the user only
+ever sees it as `&mut State<Self>` during `set_up`, where its job is registering the game's initial hooks. (With the
 optional `module` feature, it also inserts the game's [modules](../../modules.md#inserting-modules) there.)
 
 <!--
@@ -304,9 +307,9 @@ SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
 SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
-impl<G: Game> Registry<G> {
+impl<G: Game> State<G> {
    /// Registers a hook for a phase type, and returns the handle that keeps it registered. See "Phases and hooks".
-   pub fn on_phase<P: Phase, F>(&self, priority: P::Priority, hook: F) -> Handle where
+   pub fn on_phase<P: Phase, F>(&mut self, priority: P::Priority, hook: F) -> Handle where
       F: AsyncFn(&mut game::Ctx<G>, P, phase::Next<P, G>) -> P::Output + 'static;
 }
 ```
@@ -315,17 +318,17 @@ impl<G: Game> Registry<G> {
 **Hooks are not restricted to setup.** Registering during setup is just the earliest chance; the game can register
 more at any time through `game::Ctx` (see [Phases and hooks](./phases.md#hooks-form-a-chain)). A hook the game
 registers during setup keeps its [handle](./events.md#handles) in a field of the game value, which lives exactly as
-long as the game. Event listeners and request handlers are never registered here: they belong to the UI, which
+long as the game. Event handlers are never registered here: they belong to the UI, which
 registers them on the `Host` ([Handing control to the UI](./ui_handlers.md)).
 
-`set_up` only _borrows_ the `Registry`, and the game is `'static`, so it can't keep the borrow in one of its fields for
+`set_up` only _borrows_ the `State`, and the game is `'static`, so it can't keep the borrow in one of its fields for
 `play` to use; trying to fails to compile with "lifetime may not live long enough".
 
 ## Why set up separately?
 
 **Decided:** setting up and playing are separate methods, called in that order, on separate traits. `set_up` runs while
 the game is still a plain value, before anything else can see it, and `play` once it is shared. `play` needs a
-`game::Ctx`, which can't exist until the game value is in the `Registry`, so `Host::new` creates it in between, exactly
+`game::Ctx`, which can't exist until the game value is in the `State`, so `Host::new` creates it in between, exactly
 once. Whatever `set_up` leaves in the game's fields is there for `play`, through `ctx.game()`. A game with no hooks to
 register up front implements `SetUp` with an empty body.
 
@@ -336,10 +339,10 @@ implementors see nothing.
 ## Consequences
 
 - **Everything that can see the game is generic over the game type.** `Play`'s `Event` and `Input` associated types
-  are gone, replaced by individual [event and request types](./events.md) (and [phase types](./phases.md)). What
-  remains is the game type itself: `Host<G>`, `Registry<G>`, `game::Ctx<G>`, `host::Ctx<'_, G>`, and
+  are gone, replaced by individual [event types](./events.md) (and [phase types](./phases.md)). What
+  remains is the game type itself: `Host<G>`, `State<G>`, `game::Ctx<G>`, `host::Ctx<'_, G>`, and
   `phase::Next<P, G>` all name it, so that `game()` returns a `G`, and `ctx.game_over(outcome)` takes a
-  `G::Outcome`. So do the resume handles, which reach the status. The message traits don't depend on it.
+  `G::Outcome`. So does the resume handle, which holds the `State`. The message traits don't depend on it.
 - **Code that runs inside the game names the game, or is generic over it.** The RPG's helpers take
   `&mut game::Ctx<Rpg>`. A helper meant for any game, such as a reusable minigame or a mod's hooks, is generic:
   `async fn play<G: Game>(ctx: &mut game::Ctx<G>)`. It then can't name the game's fields, or call `game_over` unless it
@@ -347,13 +350,13 @@ implementors see nothing.
   for.)
 - **State is shared through the game value.** Its fields can be read by the UI; `play`'s local variables are the
   game's only truly private state. See [Borrowing the game](#borrowing-the-game).
-- **`handle_event` is gone.** Presenting events is done by the UI's [listeners](./ui_handlers.md), of which there can
-  be many, and changing the game's behavior from the inside by [hooks](./phases.md).
+- **`handle_event` is gone.** Presenting events is done by the UI's [handlers](./ui_handlers.md), one per event type,
+  and changing the game's behavior from the inside by [hooks](./phases.md).
 - **Helpers that can suspend take `&mut game::Ctx`.** Sub-games compose naturally: a battle minigame is just another
   `async fn` that the overworld awaits with `battle::play(&mut ctx).await`, and can return a result of its own. The
   `&mut game::Ctx` in its signature tells the reader that it may suspend.
-- **A game can't wrap another game.** `Registry<Wrapper<G>>` isn't a `Registry<G>`, so a wrapper's `set_up` can't
-  hand its registry to the game it wraps. A game that accepts mods installs them itself; see [A mod that overrides
+- **A game can't wrap another game.** `State<Wrapper<G>>` isn't a `State<G>`, so a wrapper's `set_up` can't
+  hand its `State` to the game it wraps. A game that accepts mods installs them itself; see [A mod that overrides
   behavior](./example.md#a-mod-that-overrides-behavior) and [Open questions](./open_questions.md).
 - **To start a new game, create a new `Host`** with `Host::new(game)` (or `Host::try_new(game)`) and a fresh game
   value.
