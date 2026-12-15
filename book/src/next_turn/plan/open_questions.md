@@ -10,9 +10,9 @@ New questions that come up during implementation go here; decisions are recorded
 
 ## Can a game wrap another game?
 
-Making `Registry`, `game::Ctx`, and `phase::Next` generic over the game type (so that
+Making `State`, `game::Ctx`, and `phase::Next` generic over the game type (so that
 [`game()`](./games.md#borrowing-the-game) can return the game value) means a wrapper can't delegate to the game it
-wraps: `IceAndRest<G>::set_up` receives a `&mut Registry<IceAndRest<G>>`, but `G::set_up` needs a `&mut Registry<G>`,
+wraps: `IceAndRest<G>::set_up` receives a `&mut State<IceAndRest<G>>`, but `G::set_up` needs a `&mut State<G>`,
 and `G::play` needs a `game::Ctx<G>`. Making them generic over the game's `Outcome` instead would let a wrapper with the
 same outcome fit, but then `game()` couldn't return the game value.
 
