@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
-use crate::game::{self, Game, SetUp, State, TrySetUp};
+use crate::game::{self, Game, SetUp, State, Status, TrySetUp};
 
 mod ctx;
 pub use ctx::Ctx;
@@ -92,7 +92,7 @@ where
     }
 
     /// Same as [`advance`] but returns returns [`Poisoned`] if the game previously panicked.
-    pub fn try_advance(&mut self) -> Result<Poll<G::Outcome>, AdvanceError> {
+    pub fn try_advance(&mut self) -> Result<Poll<()>, AdvanceError> {
         if self.poisoned {
             // The game previously panicked and can't be advanced further.
             return Err(AdvanceError::Poisoned);
@@ -113,22 +113,21 @@ where
         // NOTE: This MUST happen after any potential panics.
         self.poisoned = false;
 
-        if poll.is_ready() {
-            // The game Future has returned, so clear it.
+        Ok(poll.map(|outcome| {
+            // The game Future has returned an outcome. Store it and clear the old Future.
+            self.state.borrow_mut().status = Status::Over(outcome);
             self.play.take();
-        }
-
-        Ok(poll)
+        }))
     }
 
-    /// Continues the game, returning an [`Outcome`] when the game is finally over.
-    /// Each time this function returns without an [`Outcome`], the game is paused waiting for input.
+    /// Continues the game, returning [`Poll::Ready`]`(())` when the game is finally over.
+    /// Each time this function returns [`Poll::Pending`], the game is paused waiting for input.
     /// This allows the host application to redraw, animate, etc. in response to events until ready to continue.
     ///
     /// # Panics
     /// If the game previously panicked, this function will panic without advancing.
     /// See [`try_advance`](Self::try_advance) for a version of this function which returns an error instead if the game panics.
-    pub fn advance(&mut self) -> Poll<G::Outcome> {
+    pub fn advance(&mut self) -> Poll<()> {
         self.try_advance()
             .unwrap_or_else(|error| panic!("Failed to advance Host: {}", error))
     }
@@ -136,6 +135,22 @@ where
     /// Borrows the game immutably through the [`Host`], allowing the host application to read [`Game`] state.
     pub fn game(&self) -> Ref<'_, G> {
         Ref::map(self.state.borrow(), State::game)
+    }
+
+    /// Borrows the [`Game::Outcome`] from the inner [`State`].
+    /// Returns [`None`] if the game has not yet finished.
+    pub fn borrow_outcome(&self) -> Option<Ref<'_, G::Outcome>> {
+        Ref::filter_map(self.state.borrow(), State::outcome).ok()
+    }
+
+    /// Returns the [`Game::Outcome`] from the inner [`State`].
+    /// Only available when the outcome is a [`Copy`] type.
+    /// Returns [`None`] if the game has not yet finished.
+    pub fn outcome(&self) -> Option<G::Outcome>
+    where
+        G::Outcome: Copy
+    {
+        self.borrow_outcome().map(|outcome| *outcome)
     }
 
     /// Returns `true` if the [`Host`] can no longer be advanced due to being poisoned.

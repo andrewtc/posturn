@@ -24,9 +24,7 @@ impl<'a, G> Clone for Ctx<'a, G>
 where
     G: Game,
 {
-    fn clone(&self) -> Self {
-        Self(self.0)
-    }
+    fn clone(&self) -> Self { *self }
 }
 
 impl<'a, G> Copy for Ctx<'a, G>

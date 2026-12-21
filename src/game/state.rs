@@ -12,7 +12,7 @@ where
     G : Game,
 {
     pub(crate) game: Option<G>,
-    status: Status<G>,
+    pub(crate) status: Status<G>,
     defs_by_type: HashMap<TypeId, Box<dyn Any>>,
 }
 
@@ -34,5 +34,12 @@ where
     
     pub(crate) fn game_mut(&mut self) -> &mut G {
         self.game.as_mut().expect("Expected Game to be initialized")
+    }
+
+    pub fn outcome(&self) -> Option<&G::Outcome> {
+        match &self.status {
+            Status::Over(outcome) => Some(outcome),
+            _ => None,
+        }
     }
 }
