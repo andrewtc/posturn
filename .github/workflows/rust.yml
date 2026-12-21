@@ -28,6 +28,15 @@ jobs:
     - name: Verify minimum supported Rust version
       run: cargo msrv --output-format json verify -- cargo check
 
+    # `cargo msrv verify` only runs `cargo check`. Also run the tests on the MSRV, read from `rust-version`.
+    # (Plain `cargo test` would also build `examples/tui`, which is not ported yet.)
+    - name: Test on the minimum supported Rust version
+      run: |
+        msrv=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "posturn") | .rust_version')
+        rustup toolchain install "$msrv" --profile minimal
+        cargo +"$msrv" test --lib --tests
+        cargo +"$msrv" test --doc
+
     - name: Build
       run: cargo build --verbose
 
