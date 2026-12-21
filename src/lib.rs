@@ -6,9 +6,17 @@ use std::future::Future;
 use std::pin::Pin;
 
 pub mod event;
+
 pub mod game;
+pub use game::Game;
+
 pub mod host;
+pub use host::Host;
+
 pub mod phase;
+
+#[cfg(any(test, feature = "fixture"))]
+pub mod fixture;
 
 /// Type alias for a pinned, boxed [`Future`] that lives at least as long as `'a`.
 /// This is used to store [`Event`] listeners in such a way that the [`Host`] can visit listeners

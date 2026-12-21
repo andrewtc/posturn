@@ -15,7 +15,11 @@ keywords = ["gamedev", "game", "turn-based", "coroutine", "async"]
 categories = ["game-development", "asynchronous"]
 exclude = [".*", "examples"]
 
+[features]
+fixture = []
+
 [dependencies]
 
 [dev-dependencies]
+posturn = { path = ".", features = ["fixture"] }
 crossterm = "^0.26"

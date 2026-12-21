@@ -32,9 +32,33 @@ pub trait Game : Sized + 'static {
 }
 
 /// Trait providing a way to modify the [`State`] prior to starting the game.
+#[diagnostic::on_unimplemented(message="No SetUp or TrySetUp implementation provided for {Self}", note="Every Game must implement either SetUp or TrySetUp")]
 pub trait SetUp : Game {
-    /// Called automatically during [`Host::new`] to hand the [`Game`] its state, allowing it to
-    /// register [`Phase`] hooks.
+    /// Allows modifying [`State`] after the [`Host`] is created but before the [`Game`] is started.
+    /// This allows the game itself to register [`Phase`] hooks.
+    ///
+    /// # Usage
+    /// This function grants **temporary** access to the game [`State`]. Holding onto the shared
+    /// `State` in any way will cause a compile error, e.g.
+    /// ```compile_fail
+    /// # use posturn::game::{Ctx, SetUp, State};
+    /// # struct Game {
+    /// #     state: Option<&'static mut State<Self>>,
+    /// # }
+    /// # impl posturn::Game for Game {
+    /// #     type Outcome = ();
+    /// #     async fn play(ctx: Ctx<Self>) -> Self::Outcome { }
+    /// # }
+    /// # impl SetUp for Game {
+    /// fn set_up(&mut self, state: &mut State<Self>) {
+    ///     self.state = Some(state); // ERROR: lifetime may not live long enough
+    /// }
+    /// # }
+    /// ```
+    ///
+    /// If you're attempting to store `State` because you want to add `Phase` hooks after the game
+    /// has started, use the `ctx` passed to `play` function instead.
+    ///
     fn set_up(&mut self, _state: &mut State<Self>) { }
 }
 
