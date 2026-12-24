@@ -26,13 +26,16 @@ pub enum PartyInput {
 /// Events: declared explicitly with the `Event` trait. Only the UI handles them.
 ///
 /// The game can't continue until the player decides what the party does next.
+#[derive(Debug)]
 pub struct PartyInputEvent;
 impl Event for PartyInputEvent { type Response = PartyInput; }
 
 /// Notifications: the UI presents them, then answers with `()`.
+#[derive(Debug)]
 pub struct PartyMovedEvent { pub direction: Direction }
 impl Event for PartyMovedEvent { type Response = (); }
 
+#[derive(Debug)]
 pub struct PartyRestedEvent { pub hours: NonZeroU8 }
 impl Event for PartyRestedEvent { type Response = (); }
 

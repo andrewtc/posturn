@@ -107,10 +107,10 @@ classDiagram
         +new(game: G) Host
         +try_new(game: G) Result#lt;Host, G::Error#gt;
         +on_event(callback) game::Handle
-        +step() Poll#lt;#40;#41;#gt;
-        +try_step() Result#lt;Poll#lt;#40;#41;#gt;, StepError#gt;
-        +status() Ref#lt;game::Status#lt;G#gt;#gt;
+        +step() Step
+        +try_step() Result#lt;Step, StepError#gt;
         +game() Ref#lt;G#gt;
+        +is_waiting() bool
         +is_game_over() bool
         +borrow_outcome() Option#lt;Ref#lt;G::Outcome#gt;#gt;
         +outcome() Option#lt;G::Outcome#gt;
@@ -154,16 +154,19 @@ classDiagram
   boxed, `None` once finished). `borrow_outcome()` borrows what the game ended with from the `State`'s status, `Over`,
   once it is over; `outcome()` copies it, only when `G::Outcome: Copy`. The UI registers its event handlers on it at any
   time (each returning a handle), reads the game value through `game()` between steps, and calls `step()` to advance the
-  game. There is no `game_mut()`: the UI can't change the game. `game()` and `status()` take `&self`, while `step()` and
+  game. There is no `game_mut()`: the UI can't change the game. `game()` and `borrow_outcome()` take `&self`, while `step()` and
   `on_event` take `&mut self`, so the UI can't hold a borrow across any of them. `step()` reads the `State`'s status,
   and [polls](./coroutines.md#waiting-by-polling) unless the game is over or poisoned; once that is
-  `Poisoned` (`is_poisoned()`), every later `step()` panics. `status()` borrows the status itself, read-only, and
-  `try_step()` returns a `StepError` where `step()` would panic. See [`Host` and contexts](./host.md), [Handing control
+  `Poisoned` (`is_poisoned()`), every later `step()` panics. The status itself is private: `is_waiting()`,
+  `is_game_over()` and `is_poisoned()` read it without handing out a borrow. `try_step()` returns a `StepError` where `step()` would panic. See [`Host` and contexts](./host.md), [Handing control
   to the UI](./ui_handlers.md), and [Driving the game](./driving.md).
 - **`host::Ctx<'a, G>`**. A read-only, `Copy` view of the `State`, handed to every
   event handler; only `posturn` creates one. `game()` borrows the game value, for as long as `'a`; there is no
   `game_mut()`. Its lifetime ends with the call it was handed to. Code that only reads takes `&G`, or the part of the
   game it needs, such as `&Board`. See [`game::Ctx` and `host::Ctx`](./host.md#gamectx-and-hostctxa-g).
+- **`host::Step`** (enum). How a `step()` ended: `Unhandled`, with an [`event::Unhandled`](./events.md#eventunhandled)
+  for an event that has no handler; `Waiting`, for a resume handle someone still holds; or `GameOver`. It is
+  `'static`, so every arm of a `match` on it can use the `Host`. See [Why `Step`?](./driving.md#why-step).
 - **`host::StepError`** (enum). Why `try_step()` refused to run the game: `Poisoned` or `GameOver`. Its `Display`
   is the message `step()` panics with. See [`step()` and `try_step()`](./driving.md#step-and-try_step).
 - **`game::SetUp`**, **`game::TrySetUp`** (drawn rose; see below). What `Host::new` and `Host::try_new` consume.
@@ -209,11 +212,12 @@ classDiagram
         +on_phase(priority, hook) Handle
     }
 
-    class Status["Status#lt;G#gt;"] {
-        <<enum, non_exhaustive>>
+    class Status["-Status#lt;G#gt;"] {
+        <<enum>>
         NotStarted
         InProgress
         Waiting
+        Unhandled#40;event::Unhandled#41;
         Over#40;G::Outcome#41;
         Poisoned
     }
@@ -245,7 +249,7 @@ classDiagram
     style State fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
     style Ctx fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
     style Handle fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
-    style Status fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
+    style Status fill:#3c1a2d,stroke:#f08cc0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
 ```
 
 - **`Game`** (trait, replaces `Setup`; re-exported from the crate root). Implemented by a struct holding everything
@@ -279,12 +283,12 @@ classDiagram
   what it registered, erased to `Rc<dyn Any>`, so dropping the handle frees the hook or handler and its
   callback: that is all unregistering takes. `#[must_use]`, and not generic, so one `Vec<Handle>` can hold handles of
   every kind. See [Handles](./events.md#handles).
-- **`game::Status<G>`** (`#[non_exhaustive]` enum). What the game is doing, as far as `Host::step()` is concerned:
-  `NotStarted` (`step()` has never been called), `InProgress` (poll it), `Waiting` for an event to be answered (with
-  the event's type name, `event_name`), `Over` (with what the
-  game ended with), or `Poisoned` (every later `step()` panics, with one fixed message). `emit` sets it,
+- **`game::Status<G>`** (private enum). What the game is doing, as far as `Host::step()` is concerned:
+  `NotStarted` (`step()` has never been called), `InProgress` (poll it), `Waiting` for an event to be answered,
+  `Unhandled` (with an event nobody handles, until the same `step()` swaps it for
+  `Waiting` and returns the event), `Over` (with what the game ended with), or `Poisoned` (every later `step()` panics, with one fixed message). `emit` sets it,
   `step()` sets it back once the resume handle is gone, `game_over` (or `step()`, when the game returns) ends it, and
-  `step()` reads it. The UI reads it with `Host::status()`, and never changes it. See [The game's
+  `step()` reads it. The UI never sees it, only what the `Host`'s accessors say about it. See [The game's
   status](./coroutines.md#the-games-status).
 
 ## `posturn::event`
@@ -308,7 +312,7 @@ classDiagram
     }
 
     class Event {
-        <<trait>>
+        <<trait: Any + Debug>>
         type Response
     }
 
@@ -347,7 +351,7 @@ hood](./coroutines.md#eventresume). See also [Events](./events.md) and [Handing 
 through a `Weak`. An `event::Resume` keeps no handler alive, and not the `State` either: it holds only its response
 slot.
 
-- **`Event`** (trait). Declares a type as an event. `ctx.emit(ev).await` resolves to `Some` of its associated `Response`
+- **`Event`** (trait, on top of `Any` and `Debug`). Declares a type as an event. `ctx.emit(ev).await` resolves to `Some` of its associated `Response`
   (`()` for an event that only tells the host something), or to `None` if nobody answered. The private types here also
   have a `G`, the game type, because handlers receive a `host::Ctx<'_, G>`; `Event` and `event::Resume` don't.
 - **`event::Def<E, G>`** (private). The definition of event `E`: a `Weak` reference to its one handler, dead if there
@@ -364,6 +368,11 @@ slot.
   answers the event, filling the slot; `ignore()`, or dropping it, leaves the slot empty, so `emit` resolves to `None`.
   Either way the game continues once it is gone, which `emit` sees from the slot's strong count. If the game future is
   already gone, `with` and `with_default` return `Err(response)`.
+- **`event::Unhandled`.** An event that had no handler, returned by `Host::step()` in `Step::Unhandled`: the event and
+  its `Resume`, boxed together as a private `Suspension<E>`, behind the private trait `AnySuspension`. Its `Debug` prints the event. `downcast::<E>()` returns both, typed, or hands
+  the `Unhandled` back; `is::<E>()` only looks. `on(|event: E, resume| ..)` starts an
+  **`event::Match<R>`**, a chain of `on`s that runs the first closure whose event type matches, ended by `otherwise`.
+  Dropping either drops the `Resume`, so `emit` resolves to `None`. See [Events nobody handles](./events.md#events-nobody-handles).
 
 ## `posturn::phase`
 

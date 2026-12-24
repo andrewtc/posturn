@@ -317,8 +317,8 @@ Ref::map(cell.borrow(), |m| (m as &dyn Any).downcast_ref::<M>().unwrap())
 ```
 <!-- SPDX-SnippetEnd -->
 
-- **Trait upcasting.** `m as &dyn Any` upcasts `&dyn Module` to `&dyn Any`, stable since Rust 1.86, one release past
-  the core's MSRV (see [To revisit](#to-revisit)). The downcast always succeeds because the map is keyed by
+- **Trait upcasting.** `m as &dyn Any` upcasts `&dyn Module` to `&dyn Any`, stable since Rust 1.86, the
+  crate's MSRV. The downcast always succeeds because the map is keyed by
   `TypeId::of::<M>()`. `borrow_mut` is the same with `RefMut::map`.
 - **Keyed by the module's own type** (`M`), unlike a definition, which is keyed by the event, request, or phase type
   it is for.
@@ -367,6 +367,3 @@ Questions to settle before modules are implemented:
   game can't add fields to the game value, but with the feature it can insert a module of its own.
 - **Generic minigames.** A minigame written for any `G: Game` could keep its state in a module of its own, rather than
   needing a field in every game that uses it.
-- **The MSRV.** The trait upcasting above needs Rust 1.86, and the core only needs 1.85. Either the crate's
-  `rust-version` goes up to 1.86 when the feature lands, or the map stores modules as `Box<dyn Any>`, as the core
-  stores definitions, and `insert` records each module's `name()` beside it for diagnostics.

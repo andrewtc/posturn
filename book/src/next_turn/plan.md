@@ -65,7 +65,7 @@ sequenceDiagram
     P->>C: the body: ctx.emit(PartyInputEvent).await<br/>calls handler(&event, event::Resume)
     Note over C: UI stores the resume handle
     C-->>H: game is now Pending
-    H-->>UI: Poll::Pending
+    H-->>UI: Step::Waiting
     Note over UI: host.game() to render, read keys...
     UI->>C: resume.with(PartyInput::Move(..))
     UI->>H: step()
@@ -85,4 +85,5 @@ sequenceDiagram
   suspends, or while the UI steps the game, does not compile.
 - **No `unsafe`.** Everything shared lives in the `Rc`-shared `State`, behind one `RefCell`, so every borrow is
   checked: at compile time where possible, and at runtime otherwise.
-- **MSRV of Rust 1.85. Decided.** `AsyncFn` (async closures) and `Waker::noop()` need it.
+- **MSRV of Rust 1.86. Decided.** `AsyncFn` (async closures) and `Waker::noop()` need 1.85, and [downcasting an unhandled
+  event](./plan/events.md#eventunhandled) needs trait upcasting, stable since 1.86.

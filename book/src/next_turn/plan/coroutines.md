@@ -13,20 +13,20 @@ future is the state machine. No dependencies are needed.
 this page concerns `emit` alone.
 
 **Decided:** what the game is doing is recorded in one place, the **[status](#the-games-status)** of its
-[`State`](./host.md#inside-the-state): not started, in progress, waiting on an event's handler, over (with what
-the game ended with), or poisoned. There is no separate pending state per event. `emit` sets the status before calling
+[`State`](./host.md#inside-the-state): not started, in progress, waiting on an event, handing over an event nobody
+handles, over (with what the game ended with), or poisoned. There is no separate pending state per event. `emit` sets the status before calling
 the handler, and back once the resume handle is gone, which it [checks every time it is
-polled](#waiting-by-polling); `Host::step()` reads the status only to tell whether the game is over or poisoned, and
-otherwise polls.
+polled](#waiting-by-polling). `Host::step()` reads the status to tell whether the game is over or poisoned, and
+otherwise polls; afterwards, it takes out an event nobody handles, if there is one.
 
 | | |
 | --- | --- |
-| Who is called | the event's handler, if it has one |
-| What it gets | an `event::Resume<E>` |
+| Who is called | the event's handler, if it has one; otherwise `Host::step()` returns the event to the host application |
+| What it gets | an `event::Resume<E>`, with the event (by reference to a handler, by value in an `event::Unhandled`) |
 | How the UI lets the game continue | `resume.with(response)` or `resume.with_default()` answers; `resume.ignore()`, or dropping it, doesn't |
-| What flows back | `Option<E::Response>`: `Some` for an answer, `None` for no handler or no answer |
+| What flows back | `Option<E::Response>`: `Some` for an answer, `None` for no answer |
 | Can it go wrong? | no: the game decides what an unanswered event means |
-| Status while waiting | `Waiting { event_name }` |
+| Status while waiting | `Waiting` |
 | What the game awaits | the `Resume` being gone, then the response, if any, from the slot it shared with `emit` |
 
 (The resume handle is not the [registration handle](./events.md#handles), `game::Handle`, which keeps a handler
@@ -42,21 +42,20 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 ```rust,ignore
 // In `posturn::game`:
 
-/// What the game is doing, as far as `Host::step()` is concerned. Read with `Host::status()`; only `posturn` changes it.
-#[non_exhaustive]
-pub enum Status<G: Game> {
+/// What the game is doing, as far as `Host::step()` is concerned, and whatever is only valid while it does it.
+pub(crate) enum Status<G: Game> {
    /// `step()` has never been called: the game has been set up, but hasn't run at all. The first `step()` sets
    /// `InProgress`.
    NotStarted,
    /// Running, or ready to run: `step()` polls the game.
    InProgress,
-   /// Waiting for the handler of an event to answer it, or to let it go.
-   Waiting {
-      /// `std::any::type_name` of the event, for diagnostics.
-      event_name: &'static str,
-   },
+   /// Waiting for an event to be answered, or let go, by its handler or by the host application.
+   Waiting,
+   /// The game emitted an event that has no handler. Never outlives a `step()`, which swaps it for `Waiting` and
+   /// returns the event in `Step::Unhandled`.
+   Unhandled(event::Unhandled),
    /// The game is over, with what it ended with: the `Outcome` that `play` returned, or that it handed to
-   /// `ctx.game_over(outcome)`. The `step()` in which it ends returns `Poll::Ready(())`; any later one panics.
+   /// `ctx.game_over(outcome)`. The `step()` in which it ends returns `Step::GameOver`; any later one panics.
    Over(G::Outcome),
    /// Something went wrong; every later `step()` panics. Carries no message: see below.
    Poisoned,
@@ -72,23 +71,44 @@ status: Status<G>,
 isn't there never is, so the outcome belongs inside `Over`, not in a slot of its own that is empty until then. Its type
 is the game's [`Outcome`](./games.md#three-ways-to-end-or-not), whichever way the game ended.
 
+**Decided: `Unhandled` carries the event nobody handles.** `emit` hands that event to `step()` through the `State`
+they share, since polling the game future returns only `Pending`. The event is there exactly while the status is
+`Unhandled`, so it belongs inside the variant, as the outcome belongs inside `Over`, and not in an `Option` that some
+statuses would have to leave empty. The variant holds an `event::Unhandled`, not the `Box<dyn AnySuspension>` inside it:
+`step()` returns it as it is, and `Suspension` and `AnySuspension` stay private to `posturn::event`.
+
 **Decided: the resume handle isn't generic over the game.** It holds only its response slot, never the `State`, so it
 is `event::Resume<E>`. UI code that stores one names only the event, as in `event::Resume<BattleStartedEvent>`.
 
-**Decided: the status is public, and read-only.** `game::Status<G>` is a `pub enum`, and
-`Host::status(&self) -> Ref<'_, game::Status<G>>` borrows it, so the UI can show what the game is doing (waiting for
-which event; over, and how) without keeping track of it itself. Only `posturn` changes the status: the UI gets a
-`Ref`, never a `RefMut`.
+**Decided: the status is private.** `game::Status<G>` is `pub(crate)`, an implementation detail of `posturn`. Its
+variants hold what is only valid in one state, some of it, like an event on its way to `step()`, nothing a UI could
+use. Handing out a `Ref` to it would also keep the whole `State`'s `RefCell` borrowed for as long as the UI looked at
+it. The UI asks the `Host` instead:
 
-- **It is `#[non_exhaustive]`,** so that adding a variant later (say, for [simultaneous
-  input](./future_work.md)) isn't a breaking change. A UI's `match` on it ends with a `_` arm.
-- **`is_game_over()`, `is_poisoned()`, `borrow_outcome()`, and `outcome()` stay,** as shorthands for the
-  common questions. Each one borrows the status only for as long as it runs, except `borrow_outcome()`, whose `Ref`
-  is the status's.
-- **Holding the `Ref` is safe.** It borrows the whole `State`, but only shared, and everything that could need it
-  mutably on the UI side takes `&mut Host`, so the compiler stops the UI from holding it across a step or a
-  registration. The resume handle never borrows the `State`, so answering or dropping it while the `Ref` is alive is
-  fine.
+<!--
+SPDX-SnippetBegin
+SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+```rust,ignore
+impl<G: Game> Host<G> {
+   /// Whether the last `step()` left the game waiting for an event to be answered, or let go.
+   pub fn is_waiting(&self) -> bool;
+   /// Whether the game has ended.
+   pub fn is_game_over(&self) -> bool;
+   /// Whether the game is poisoned, so that every later `step()` panics.
+   pub fn is_poisoned(&self) -> bool;
+}
+```
+<!-- SPDX-SnippetEnd -->
+
+- **None of them holds a borrow.** Each reads the status and returns a plain value. Only
+  [`borrow_outcome()`](./driving.md#ending-the-game) returns a `Ref`, because an `Outcome` may not be `Copy`.
+- **They say how the last `step()` left the game.** Answering or dropping a resume handle doesn't touch the status, so
+  `is_waiting()` stays `true` until the next `step()` polls the game.
+- **The status doesn't say which event the game waits on.** Whoever holds the resume handle was given the event with
+  it, and an [`event::Unhandled`](./events.md#eventunhandled) prints its event with `Debug`, so an `otherwise` can log an
+  event that nothing handled.
 
 `Host::step()` checks it before polling, and after:
 
@@ -97,6 +117,7 @@ which event; over, and how) without keeping track of it itself. Only `posturn` c
 | `NotStarted` | sets `InProgress`, then polls the game |
 | `InProgress` | polls the game |
 | `Waiting` | polls the game: `emit` returns `Pending` at once while the resume handle is alive, and carries on once it is gone |
+| `Unhandled` | set only while polling: the same `step()` swaps it for `Waiting`, and returns the event |
 | `Over` | panics: the game is over |
 | `Poisoned` | panics with one fixed message |
 
@@ -107,8 +128,11 @@ which event; over, and how) without keeping track of it itself. Only `posturn` c
 - `emit` sets `Waiting`, and `InProgress` again once it finds the resume handle gone: straight away if the handler
   answered or let go inside the callback, without suspending, or at a later poll. The resume handle itself never
   touches the status.
+- For an event with no handler, `emit` sets `Unhandled`, with the event and its resume handle inside. That always
+  suspends the game, and `step()` swaps the status for `Waiting` as it takes the event out. From then on it is like any
+  other wait.
 - [`ctx.game_over(outcome)`](./driving.md#ending-the-game) sets `Over(outcome)`, which nothing changes again.
-  (`step()` checks for it right after polling, so the `step()` in which the game ends returns `Poll::Ready(())`
+  (`step()` checks for it right after polling, so the `step()` in which the game ends returns `Step::GameOver`
   instead of panicking.)
 - `step()` sets `Over` itself, with the `Outcome`, when the game future returns one.
 - `step()`'s guard sets `Poisoned` if a panic unwinds out of the game (see [When something
@@ -135,8 +159,8 @@ every poll reaches `emit`'s own check of the slot's strong count:
 - **1:** the `Resume` is gone, answered or not, so `emit` sets `InProgress` and takes what is in the slot.
 
 So `step()` polls whenever the game is neither over nor poisoned, and tells the two kinds of `Pending` apart by the
-status: `Waiting` means the UI still holds the resume handle, and `InProgress` means the game awaited something
-`posturn` didn't create.
+status: `Waiting` means a handler or the UI still holds the resume handle, `Unhandled` that `emit` has just handed over
+an event nobody handles, and `InProgress` that the game awaited something `posturn` didn't create.
 
 - **Nothing counts the owners of the `State`.** Only the `Host` and the `game::Ctx` hold the `State`'s `Rc`. The resume
   handle holds only its slot, and registration handles only their own handler or hook (see [Inside the
@@ -227,11 +251,12 @@ classDiagram
         +ignore()
     }
 
-    class Status["game::Status#lt;G#gt;"] {
+    class Status["-game::Status#lt;G#gt;"] {
         <<enum>>
         NotStarted
         InProgress
         Waiting
+        Unhandled#40;event::Unhandled#41;
         Over#40;G::Outcome#41;
         Poisoned
     }
@@ -245,7 +270,7 @@ classDiagram
     style Def fill:#112d46,stroke:#6cb4f0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
     style Handler fill:#112d46,stroke:#6cb4f0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
     style Callback fill:#112d46,stroke:#6cb4f0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
-    style Status fill:#6b2a4f,stroke:#f08cc0,stroke-width:2px,color:#ffffff
+    style Status fill:#3c1a2d,stroke:#f08cc0,stroke-width:2px,stroke-dasharray:6 4,color:#c8c8c8
 ```
 
 The resume handle is neither `Clone` nor `Send`: there is exactly one per `emit`.
@@ -267,7 +292,7 @@ The `Result` from `with` and `with_default` is `#[must_use]`, so a UI that doesn
 
 ## The no-op waker
 
-`Host::step()` polls with `Waker::noop()` (stable since Rust 1.85, the MSRV). Wakeups are meaningless here: the caller
+`Host::step()` polls with `Waker::noop()` (stable since Rust 1.85). Wakeups are meaningless here: the caller
 always knows when to poll again, namely after answering or dropping its `event::Resume`.
 
 ## Why not `genawaiter`?

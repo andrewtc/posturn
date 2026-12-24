@@ -22,7 +22,7 @@ module-qualified wherever it is used outside its module (`event::Resume`, not `E
 lint (the namesakes don't trigger it).
 
 1. **Remove `genawaiter`.** Drop the dependency, the `pub use genawaiter`, `Play`, and `Context`. Bump the version to
-   `0.4.0` and `rust-version` to `1.85`.
+   `0.4.0` and `rust-version` to `1.86`.
 2. **`posturn::game`, part 1** (`game.rs`): `Handle`, `pub struct Handle(pub(crate) Rc<dyn Any>)`, `#[must_use]`, with
    no `Drop` impl; and **the two message traits:** `event::Event` (with its `Response`, and no
    `Priority`) and `phase::Phase` (with its `Output` and `Priority`), each in its own file. (Built first as separate
@@ -38,8 +38,8 @@ lint (the namesakes don't trigger it).
    [Inside the `State`](./host.md#inside-the-state), all plain, since the whole `State` goes behind one
    `RefCell`: the game value, in `game: Option<G>` (`None` only while `set_up` runs); one
    `defs_by_type: HashMap<TypeId, Box<dyn Any>>` holding every definition, each keyed by its own type
-   (`TypeId::of::<event::Def<E, G>>()`, and so on); and the public, `#[non_exhaustive]` `Status<G>` enum
-   (`NotStarted`, `InProgress`, `Waiting { event_name }`, `Over` with the game's
+   (`TypeId::of::<event::Def<E, G>>()`, and so on); and the `pub(crate)` `Status<G>` enum
+   (`NotStarted`, `InProgress`, `Waiting`, `Unhandled(event::Unhandled)`, `Over` with the game's
    `G::Outcome`, `Poisoned`), in `status: Status<G>`. `Host` and `game::Ctx` hold `Rc<RefCell<State<G>>>`. Plus
    `on_phase` (`&mut self`, returning a handle).
 4. **`posturn::game`, part 3** (`game/ctx.rs`): `game::Ctx<G: Game>`, the `Rc<RefCell<State<G>>>` newtype that
@@ -65,6 +65,7 @@ lint (the namesakes don't trigger it).
      upgrades, hands over to the next live hook, and calls the body at the end;
    - `game::Ctx::run`, which freezes the definition's list (or an empty one), and calls `forward`.
 8. **`posturn::event`, part 2:**
+   - `Event: Any + Debug`, in place of `Event: 'static`;
    - the private `event::Callback<E, G>` alias, `dyn Fn(host::Ctx<'_, G>, &E, Resume<E>)`, `event::Handler<E, G>`
      (the callback in place), and `event::Def<E, G>` (one `Weak` handler, with an `insert` that panics while the
      current handler is alive);
@@ -72,9 +73,14 @@ lint (the namesakes don't trigger it).
      `Drop` impl), whose `with` fills the slot, or returns `Err(response)` once the game future is gone, and whose
      `with_default`, where `E::Response: Default`, calls `with(Default::default())`, and whose `ignore` drops it,
      leaving the slot empty;
-   - `game::Ctx::emit`, returning `Option<E::Response>`, which returns `None` at once if there is no live handler,
-     and otherwise sets `Waiting`, releases the `State`, calls the handler, returns `Pending` at every poll while
-     the slot's strong count shows the `Resume` alive, then sets `InProgress` and takes what is in the slot.
+   - the private `event::Suspension<E>(E, Resume<E>)`, whose `Debug` prints only the event, and the private trait
+     `AnySuspension: Any + Debug`, with no methods, implemented for every `Suspension<E>`;
+   - `event::Unhandled(Box<dyn AnySuspension>)`, deriving `Debug`, with a `pub(crate)` `new`, `is`, `downcast`, which hands `self` back on a mismatch, and `on`, which starts an `event::Match<R>`: a chain of
+     further `on`s, ended by `otherwise` or by dropping it;
+   - `game::Ctx::emit`, returning `Option<E::Response>`, which either sets `Waiting`, releases the `State`, and
+     calls the handler or, with no live handler, sets `Status::Unhandled`; it then returns `Pending` at
+     every poll while the slot's strong count shows the `Resume` alive, then sets `InProgress` and takes what is in
+     the slot.
 9. **`posturn::host`, part 2** (`host.rs`): `Host<G: Game>` with:
    - `new(game: G)`, for `G: SetUp`: runs `set_up` on a fresh `State`, moves the game value into it and it into an
      `Rc`, creates the `game::Ctx`, and boxes `G::play(ctx)`;
@@ -82,11 +88,13 @@ lint (the namesakes don't trigger it).
    - `game()`, mapping a borrow of the `State` to the game value (there is no `game_mut()`);
    - `on_event` (`&mut self`): boxes the callback, inserts it into its definition (creating the definition if
      needed), and returns a handle;
-   - `status()`, borrowing the `State`'s status read-only, as a `Ref<'_, game::Status<G>>`;
-   - `try_step` (returning `Result<Poll<()>, StepError>`, with `StepError::{Poisoned, GameOver}`, whose `Display` is the
+   - `is_waiting()`, which reads the status without handing out a borrow of it;
+   - `Step::{Unhandled(event::Unhandled), Waiting, GameOver}`, public and `'static`;
+   - `try_step` (returning `Result<Step, StepError>`, with `StepError::{Poisoned, GameOver}`, whose `Display` is the
      panic message), and `step`, which unwraps it; `try_step` reads the `State`'s status, with the
      not-started/poisoned/over/foreign-`Pending` rules from [Driving the game](./driving.md), setting `Over` with the
-     outcome if the game returns, and returning `Poll::Ready(())` in the step the game ends;
+     outcome if the game returns, and returning `Step::GameOver` in the step the game ends; after a `Pending`, it
+     swaps a `Status::Unhandled` for `Waiting` and returns its event, and otherwise returns `Step::Waiting`;
    - `is_game_over()`; `borrow_outcome()`, which borrows from `Over` with `Ref::filter_map`; and `outcome()`, which
      copies it out, only when `G::Outcome: Copy`;
    - poisoning: a drop guard in `step` that sets the status to `Poisoned` during an unwind, and `is_poisoned()`.
@@ -113,14 +121,17 @@ lint (the namesakes don't trigger it).
    - Registering and unregistering hooks from inside a hook (including for the same phase type) doesn't panic.
    - Handles stored in the game value are dropped with the `Host` without panicking.
    - Event and phase definitions are independent, even for the same type.
-   - `step()` returns `Pending` while a resume handle is held, without running any game code, and the game continues
+   - `step()` returns `Step::Waiting` while a resume handle is held, without running any game code, and the game continues
      at the first `step()` after it is gone.
    - Answering or ignoring inside the callback doesn't suspend.
-   - An event with no handler resolves to `None` without suspending; one whose `event::Resume` is ignored or dropped
+   - An event with no handler comes back from `step()` as `Step::Unhandled`, which downcasts to the event and its
+     `Resume` only for the right type; answering it gives the game `Some(response)`, and dropping it, `None`; while
+     its `Resume` is kept, `step()` returns `Step::Waiting`. Only the first `on` whose type matches runs; the game gets
+     `None` if none matches, with or without an `otherwise`, and if the closure drops the `Resume`. An `event::Resume` ignored or dropped by a handler
      resolves to `None` once the game is polled again, and doesn't poison the game.
    - Panics: foreign `Pending`, `step()` after the game is over.
    - `ctx.game_over(outcome).await` from the game function, from a phase body, and from a hook: `step()` returns
-     `Poll::Ready(())` that same step, nothing after it runs, `is_game_over()` is `true`, `outcome()` returns the
+     `Step::GameOver` that same step, nothing after it runs, `is_game_over()` is `true`, `outcome()` returns the
      outcome, and the game value can still be read.
    - The game value: what `set_up` leaves in it is there for `play`; `ctx.game_mut()` changes are seen by
      `host.game()` and by `ctx.game()` in an event handler; it is still readable after the game ends; two
@@ -128,7 +139,7 @@ lint (the namesakes don't trigger it).
    - A game with an empty `impl SetUp` gets the default `set_up`, which registers nothing.
    - A `TrySetUp` game: `Host::try_new` returns the error when `try_set_up` fails, and a `Host` when it succeeds;
      `Host::new` panics on the same failure, with a message naming the game type and the error.
-   - A game whose `play` returns: `step()` returns `Poll::Ready(())` in the step it returns, `is_game_over()`
+   - A game whose `play` returns: `step()` returns `Step::GameOver` in the step it returns, `is_game_over()`
      is `true`, `outcome()` returns the value, and the game value can still be read.
    - A game that both returns and calls `game_over` reports either outcome through `outcome()`.
    - `borrow_outcome()` works for an `Outcome` that isn't `Copy`, and a `compile_fail` doctest shows that `outcome()`
@@ -136,8 +147,9 @@ lint (the namesakes don't trigger it).
    - A game that never ends (`type Outcome = Infallible;`): `is_game_over()` stays `false`, and `borrow_outcome()` stays
      `None`.
    - `step()` on a new `Host` moves the status from `NotStarted` to `InProgress` before polling.
-   - `host.status()` reports `NotStarted` before the first `step()`, `Waiting` with the event's name, and `Over` with
-     the outcome; answering or dropping the resume handle while a `Ref` from `status()` or `game()` is alive is fine.
+   - `is_waiting()` is `false` before the first `step()` and after the game ends, and `true` from the `step()` that
+     returned `Step::Waiting` or `Step::Unhandled` until the `step()` that continues the game.
+     Answering or dropping the resume handle while a `Ref` from `game()` is alive is fine.
    - `try_step()` returns `Err(StepError::GameOver)` after the step that ended the game, and `Err(StepError::Poisoned)`
      once the game is poisoned (including after a foreign `Pending`), where `step()` panics with the
      error's `Display` message; a panic inside the game still propagates out of `try_step()`.
@@ -146,7 +158,7 @@ lint (the namesakes don't trigger it).
    - After the `Host` is dropped, `event::Resume::with` and `with_default` return `Err(response)`, and dropping a
      leftover `event::Resume` or `Handle` doesn't panic; dropping the `Host` frees the game value even while a resume
      handle is held.
-   - `compile_fail`: holding `ctx.game_mut()` across `ctx.on_phase(..)`, and `host.game()` or `host.status()` across
+   - `compile_fail`: holding `ctx.game_mut()` across `ctx.on_phase(..)`, and `host.game()` across
      `host.on_event(..)`.
    - A handle dropped straight away triggers the `#[must_use]` warning (a compile-fail doc test under
      `deny(unused_must_use)`).

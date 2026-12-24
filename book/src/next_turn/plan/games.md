@@ -50,10 +50,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 ```rust,ignore
 pub mod tic_tac_toe {
    /// The game can't continue until `player` picks a cell. The UI answers with the cell.
+   #[derive(Debug)]
    pub struct ChooseCellEvent { pub player: Player }
    impl Event for ChooseCellEvent { type Response = Cell; }
 
    /// A piece was placed. The UI may animate it before answering with `()`.
+   #[derive(Debug)]
    pub struct PiecePlacedEvent { pub player: Player, pub cell: Cell }
    impl Event for PiecePlacedEvent { type Response = (); }
 

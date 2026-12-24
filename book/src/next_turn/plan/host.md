@@ -96,18 +96,18 @@ item, camera) lives in the UI, not in the game.
 
 **Decided:** the whole `State` is behind **one `RefCell`**, and nobody may hold a borrow of it while anything else
 needs it: the game must not hold a borrow of the game value across a suspension or a registration, and the UI must not
-hold one (or a borrow of the status) while it steps the game or registers a callback. **The borrow checker enforces
+hold one (or a borrow of the outcome) while it steps the game or registers a callback. **The borrow checker enforces
 both**, because every method splits the same way on both sides:
 
-- Reading takes `&self`: `game()` and `game_mut()` on `game::Ctx`; `game()` and `status()` (and `is_game_over()`,
-  `borrow_outcome()`, and so on) on `Host`; `game()` on `host::Ctx`.
+- Reading takes `&self`: `game()` and `game_mut()` on `game::Ctx`; `game()`, `borrow_outcome()`,
+  `is_waiting()`, `is_game_over()`, and so on, on `Host`; `game()` on `host::Ctx`.
 - Everything else that touches the `State` takes `&mut self`. On the game side, that is everything that can suspend
   or register: `ctx.emit(..)`, `ctx.game_over(..)` and `ctx.on_phase(..)` directly, and `ctx.run(..)`
   and `next.forward(ctx, ..)` through the hooks and bodies they call. A `Ref`/`RefMut` still alive at one of those is a
   compile error. Because `game::Ctx` is not `Clone` and only `Host::new` (or `try_new`) creates one,
   there is no second handle to borrow from instead.
 - On the UI side, `host.step()` and `host.on_event(..)` take `&mut self`, so a `Ref` from
-  `host.game()` or `host.status()` that is still alive at one of them is a compile error.
+  `host.game()` or `host.borrow_outcome()` that is still alive at one of them is a compile error.
 - A callback's `host::Ctx` is only lent for the call, and can only read. When a callback runs, the game is parked at an
   `emit`, which holds `&mut game::Ctx`, so the game holds no borrow of its own that
   `host_ctx.game()` could collide with.
@@ -124,7 +124,7 @@ Each of these violations is rejected:
 | Hook holds `ctx.game()` across `next.forward(ctx, phase).await` | `E0502` on `*ctx` |
 | UI holds `host.game()` across `host.step()` | `E0502` on `host` |
 | Hook holds `ctx.game_mut()` while it calls `ctx.on_phase(..)` | `E0502` on `*ctx` |
-| UI holds `host.status()` while it calls `host.on_event(..)` | `E0502` on `host` |
+| UI holds `host.game()` while it calls `host.on_event(..)` | `E0502` on `host` |
 | Game emits inside `if let Some(winner) = ctx.game().board.winner() { .. }` | `E0502`: the `Ref` in an `if let`'s scrutinee lives until the end of its block, in both the 2021 and 2024 editions |
 | Game clones `game::Ctx` to get around the rule | `E0599`: no method named `clone` |
 
@@ -194,8 +194,8 @@ pub struct State<G: Game> {
    /// each keyed by its own type, e.g. `TypeId::of::<event::Def<E, G>>()`.
    defs_by_type: HashMap<TypeId, Box<dyn Any>>,
 
-   /// Not started, in progress, waiting on an event's handler, over (with what the game ended with), or
-   /// poisoned. See "Under the hood".
+   /// Not started, in progress, waiting on an event, handing over an event nobody handles, over (with what the game
+   /// ended with), or poisoned. Private to `posturn`. See "Under the hood".
    status: Status<G>,
 
    // With the `module` feature, one more field: see "Modules".
@@ -212,9 +212,9 @@ Notes:
   definitions](#storing-definitions)).
 - **What changes after setup:** the game value's contents, whenever the game writes to it; `defs_by_type` whenever the
   `Host` registers a handler, or `State` or `game::Ctx` registers a hook; and `status` whenever the game
-  starts, waits, continues, ends, or is poisoned.
+  starts, waits, hands over an event nobody handles, continues, ends, or is poisoned.
 - **One `RefCell` around the whole `State`, and plain fields inside it.** `game()` and `game_mut()` map a borrow
-  of the `State` to the game value (`Ref::map`, `RefMut::map`), and `status()` maps one to the status. Every
+  of the `State` to the game value (`Ref::map`, `RefMut::map`), and `borrow_outcome()` maps one to the outcome in the status. Every
   borrow, by users and by `posturn`, follows [the borrowing rule](#the-borrowing-rule), so registering a hook from
   inside a hook, or a handler from the UI between steps, never finds the `State` already borrowed.
 - **Who holds the `Rc`:** the `Host` and the `game::Ctx` inside the game future, and nothing else. The resume handle
@@ -238,4 +238,5 @@ to upgrade its handler; registration downcasts it to `&mut event::Def<E, G>` wit
 `TypeId::of::<event::Def<E, G>>()` is always an `event::Def<E, G>`: only the `State`'s own methods insert into the
 map, and each inserts under its value's own type. After that, everything is fully typed: `emit`
 hands its handler an `&E` and returns an `Option<E::Response>`, and `phase::Next<P, G>::forward` takes a `P` and
-returns a `P::Output`, and no message is ever boxed.
+returns a `P::Output`. The one message that is ever boxed is an event with no handler, in an
+[`event::Unhandled`](./events.md#eventunhandled).

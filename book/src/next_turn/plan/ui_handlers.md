@@ -95,7 +95,7 @@ flowchart TD
 
     Emit(["game: ctx.emit(event).await"])
     Lookup{"emit: a handler whose<br/>handle is still held?"}
-    Unhandled(["game: emit resolves to None,<br/>without suspending"])
+    Unhandled["no handler: the game suspends;<br/>step() returns Step::Unhandled<br/>with the event and its Resume"]
     Host["handler gets &event and an<br/>event::Resume; the game suspends"]
     Ignored(["game: emit resolves<br/>to None"])
     Answered["answered: the response is<br/>stored until the next poll"]
@@ -103,6 +103,8 @@ flowchart TD
 
     Emit --> Lookup
     Lookup -- "none" --> Unhandled
+    Unhandled -- "downcast, then<br/>resume.with(response)" --> Answered
+    Unhandled -- "dropped" --> Ignored
     Lookup -- "yes" --> Host
     Host -- "resume.with(response)<br/>or with_default()" --> Answered
     Host -- "resume.ignore()<br/>or dropped" --> Ignored
@@ -113,7 +115,7 @@ flowchart TD
     style Lookup fill:#7a3e14,stroke:#f0a060,stroke-width:2px,color:#ffffff
     style Answered fill:#7a3e14,stroke:#f0a060,stroke-width:2px,color:#ffffff
     style Host fill:#4b2e6b,stroke:#b48cf0,stroke-width:2px,color:#ffffff
-    style Unhandled fill:#2e5e30,stroke:#7fd082,stroke-width:2px,color:#ffffff
+    style Unhandled fill:#4b2e6b,stroke:#b48cf0,stroke-width:2px,color:#ffffff
     style Ignored fill:#2e5e30,stroke:#7fd082,stroke-width:2px,color:#ffffff
 ```
 
@@ -166,12 +168,13 @@ A handler meant to last as long as the `Host`, such as a message log's, keeps it
 `Host`, only a `host::Ctx`. When an event calls for new handlers (say, a `BattleStartedEvent`, after which the game will
 emit battle events), its handler **keeps the `event::Resume` unanswered**, which holds the game at that event. The UI
 loop then registers the new handlers between steps, and only afterwards answers, so the game can't emit a battle event
-before something is there to handle it (it would get `None`). The [worked example](./example.md#the-ui) does exactly
+before something is there to handle it (it would come back from `step()` unhandled instead). The [worked example](./example.md#the-ui) does exactly
 this.
 
 A UI therefore registers handlers for the events the game can emit before the first `step()` that could emit them,
-usually right after `Host::new`. An event emitted with no handler isn't an error: the game gets `None`, and [decides
-what that means](./events.md#events-nobody-handles).
+usually right after `Host::new`, or handles them inline when `step()` returns them. An event emitted with no handler
+isn't an error: it [comes back from `step()`](./events.md#events-nobody-handles), and if the UI drops it, the game gets
+`None` and decides what that means.
 
 ## Answering early
 
@@ -186,7 +189,8 @@ notifications the UI doesn't present.
 `emit` looks up the event's [definition](./events.md#definitions), sets the `State`'s
 [status](./coroutines.md#the-games-status) to say what the game is waiting on, releases the `State`, calls the
 handler, and then [waits, by being polled](./coroutines.md#waiting-by-polling), until the resume handle is gone, before
-taking the response, if there is one:
+taking the response, if there is one. An event with no handler goes into the status instead, for `step()` to
+hand to the host application:
 
 <!--
 SPDX-SnippetBegin
@@ -196,25 +200,25 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 ```rust,ignore
 impl<G: Game> game::Ctx<G> {
    pub async fn emit<E: Event>(&mut self, event: E) -> Option<E::Response> {
-      // Find the handler and set the status, then release the `State` before calling it.
-      let handler = {
-         let mut state = self.0.borrow_mut();
-         let handler = state.defs_by_type.get(&TypeId::of::<event::Def<E, G>>())
-            .and_then(|def| def.downcast_ref::<event::Def<E, G>>().unwrap().handler.upgrade());
-         if handler.is_some() {
-            state.status = Status::Waiting { event_name: type_name::<E>() };
-         }
-         handler
-      };
-      let Some(handler) = handler else { return None }; // Nobody handles it: no suspension.
-
       // The `Resume` holds nothing but the other end of the response slot.
       let slot = Rc::new(Cell::new(None));
-      (handler.callback)(self.host_ctx(), &event, event::Resume::new(Rc::clone(&slot)));
-      drop(handler); // The handler may be unregistered while the game waits.
+      let resume = event::Resume::new(Rc::clone(&slot));
+
+      // Find the handler. The borrow of the `State` ends with the statement, before the handler is called.
+      let handler = self.0.borrow().defs_by_type.get(&TypeId::of::<event::Def<E, G>>())
+         .and_then(|def| def.downcast_ref::<event::Def<E, G>>().unwrap().handler.upgrade());
+      match handler {
+         Some(handler) => {
+            self.0.borrow_mut().status = Status::Waiting;
+            (handler.callback)(self.host_ctx(), &event, resume);
+            drop(handler); // The handler may be unregistered while the game waits.
+         }
+         // Nobody handles it: `step()` swaps this for `Waiting`, and returns the event in `Step::Unhandled`.
+         None => self.0.borrow_mut().status = Status::Unhandled(event::Unhandled::new(event, resume)),
+      }
 
       // Ready on the first poll if the handler answered or let go inside the callback; otherwise `Pending` at every
-      // poll until the `Resume` is gone.
+      // poll until the `Resume` is gone. An unhandled event is always `Pending` at first: its `Resume` is in the status.
       poll_fn(|_| if Rc::strong_count(&slot) > 1 { Poll::Pending } else { Poll::Ready(()) }).await;
       self.0.borrow_mut().status = Status::InProgress;
       slot.take() // Empty if the handler let the event go unanswered.
@@ -224,5 +228,5 @@ impl<G: Game> game::Ctx<G> {
 <!-- SPDX-SnippetEnd -->
 
 The `Host` checks the status in [`step()`](./driving.md) to tell whether the game is over or poisoned, and, after
-polling, whether a `Pending` came from `emit`. See [Under the hood](./coroutines.md) for the status and the resume
-handle itself.
+polling, whether a `Pending` came from `emit`, and with an event nobody handles. See [Under the hood](./coroutines.md)
+for the status and the resume handle itself.

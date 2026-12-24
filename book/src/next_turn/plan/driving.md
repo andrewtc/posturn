@@ -20,8 +20,10 @@ let mut host = Host::new(Rpg::from_save(&save)); // Host<Rpg>
 let overworld_screen = OverworldScreen::open(&mut host, &ui); // Registers the UI's handlers.
 
 loop {
-   if host.step().is_ready() {
-      break; // Game over: `host.outcome()` says how it ended. (The RPG never gets here.)
+   match host.step() {
+      Step::Unhandled(unhandled) => log::debug!("{unhandled:?}"), // Dropped: the game gets `None`.
+      Step::Waiting => {}
+      Step::GameOver => break, // `host.outcome()` says how it ended. (The RPG never gets here.)
    }
 
    // Between steps the UI may borrow the game freely...
@@ -37,7 +39,7 @@ creating a new one from a fresh game value.
 
 ## `step()` and `try_step()`
 
-`step(&mut self) -> Poll<()>`:
+`step(&mut self) -> Step` (see [Why `Step`?](#why-step)):
 
 It reads the `State`'s [status](./coroutines.md#the-games-status) first:
 
@@ -52,14 +54,16 @@ It reads the `State`'s [status](./coroutines.md#the-games-status) first:
   game runs as far as it can: through any number of phases, and any number of emits whose handlers answer immediately,
   until it either:
   - reaches an emit whose handler keeps its resume handle, so the future returns
-    `Pending` and `step()` returns `Poll::Pending`, or
+    `Pending` and `step()` returns `Step::Waiting`,
+  - reaches an emit with no handler, which sets the status to `Unhandled`, with the event and its resume handle inside,
+    so the future returns `Pending`, and `step()` swaps the status for `Waiting` and returns `Step::Unhandled`, or
   - [ends](#ending-the-game), by returning its `Outcome` or with `ctx.game_over(outcome).await`: `step()` drops the
     game future, makes sure the status is `Over` (setting it, with the outcome, if `play` returned), and returns
-    `Poll::Ready(())`.
-- **If the future returns `Pending` while the status is `InProgress`** (rather than `Waiting`), the game awaited
+    `Step::GameOver`.
+- **If the future returns `Pending` while the status is `InProgress`** (rather than `Waiting` or `Unhandled`), the game awaited
   something posturn did not create (a timer, a channel, another executor's future). `step()` poisons the game and
   panics: with a no-op waker, nothing could ever wake it.
-- Calling `step()` again after it has returned `Poll::Ready(())` panics, as above.
+- Calling `step()` again after it has returned `Step::GameOver` panics, as above.
 
 This also removes the [null input](../null_input.md) problem: the first `step()` takes no input, because the game
 always _asks_ for input through an event.
@@ -80,7 +84,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 pub enum StepError {
    /// The game is poisoned, by a panic or by awaiting a foreign future. `Display` gives the poisoned-game message.
    Poisoned,
-   /// The game is over: an earlier step returned `Poll::Ready(())`.
+   /// The game is over: an earlier step returned `Step::GameOver`.
    GameOver,
 }
 
@@ -88,10 +92,10 @@ impl std::error::Error for StepError {}
 
 impl<G: Game> Host<G> {
    /// Like `step()`, but returns `Err` instead of panicking when the game is poisoned or over.
-   pub fn try_step(&mut self) -> Result<Poll<()>, StepError>;
+   pub fn try_step(&mut self) -> Result<Step, StepError>;
 
    /// `try_step()`, panicking with the error's message.
-   pub fn step(&mut self) -> Poll<()> {
+   pub fn step(&mut self) -> Step {
       self.try_step().unwrap_or_else(|error| panic!("{error}"))
    }
 }
@@ -104,7 +108,7 @@ impl<G: Game> Host<G> {
 - **`try_step()` only turns those two refusals into errors.** A panic inside the game still propagates out of it
   (and poisons the `Host`), and so does the panic for a foreign `Pending`, which poisons it first: both are bugs in
   the game, not states the UI should branch on. The next `try_step()` then returns `Err(StepError::Poisoned)`.
-- **Checking first works too.** `host.status()`, `host.is_poisoned()`, and `host.is_game_over()` answer the same
+- **Checking first works too.** `host.is_poisoned()` and `host.is_game_over()` answer the same
   questions before stepping; `try_step()` saves a UI from checking and stepping separately.
 
 ## When something panics
@@ -179,12 +183,12 @@ Ref::filter_map(self.state.borrow(), |state| match &state.status {
 
 - **The outcome is checked at compile time.** `game_over` takes the game's `G::Outcome`, the same type `play` returns,
   so the game can't end with anything else. A game that never ends has an `Outcome` of `Infallible`: `play` can't
-  return, there is no value to hand `game_over`, and `Host::step()` never returns `Poll::Ready`. The UI ends it by
+  return, there is no value to hand `game_over`, and `Host::step()` never returns `Step::GameOver`. The UI ends it by
   dropping the `Host`.
 - **A hook can end the game** with `ctx.game_over(outcome).await`, whatever its phase's `Output`. Nothing after it
   runs: not the rest of the hook, not the hooks or body still to come, and not `play`. `game_over` returns `!`, so it
   fits anywhere a value is expected.
-- **The UI sees the end as `Poll::Ready(())`** from the `step()` in which it happened, and from then on
+- **The UI sees the end as `Step::GameOver`** from the `step()` in which it happened, and from then on
   `host.is_game_over()` is `true`, and `host.borrow_outcome()` (and `host.outcome()`) is `Some`. The game future is
   dropped then, so `play`'s locals are freed, but the `State` lives on in the `Host`: the game value still shows the
   final state, for example the board.
@@ -197,15 +201,41 @@ Ref::filter_map(self.state.borrow(), |state| match &state.status {
   `Err(StepError::GameOver)` instead.) The game side needs no query: once the game has ended, no game code ever runs
   again.
 
-## Why `Poll`?
+## Why `Step`?
 
-**Decided:** `step()` returns the standard `std::task::Poll<()>` rather than a dedicated enum. It has exactly the right
-shape: `Poll::Pending` while the game is waiting (or has just handed control over), and `Poll::Ready(())` once the game
-is over. It's also familiar to anyone who knows Rust's `Future`s, which is fitting, since `step()` is a thin wrapper
-around polling the game future.
+**Decided:** `step()` returns its own enum, `host::Step`, rather than `std::task::Poll<()>`. `Poll` has only two
+cases, and a step can end in three ways that the UI handles differently: the game emitted an event nobody handles,
+which the UI receives; it is waiting on a resume handle someone already holds; or it is over.
 
-It is `Poll<()>`, not `Poll<G::Outcome>`: the outcome stays in the status, where `borrow_outcome()` can borrow it as
-often as the UI likes, instead of being handed over once by the `step()` that ended the game.
+<!--
+SPDX-SnippetBegin
+SPDX-SnippetCopyrightText: 2026 Andrew T. Christensen <andrew@andrewtc.com>
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+```rust,ignore
+// In `posturn::host`:
+
+/// How a `Host::step()` ended.
+#[must_use = "a `Step` may hold an event nobody handles, and says when the game is over"]
+pub enum Step {
+   /// The game emitted an event with no handler, and waits for its resume handle. Dropping it lets the event go.
+   Unhandled(event::Unhandled),
+   /// The game waits for a resume handle that a handler, or the UI, still holds.
+   Waiting,
+   /// The game ended in this step. `borrow_outcome()` and `outcome()` say how.
+   GameOver,
+}
+```
+<!-- SPDX-SnippetEnd -->
+
+- **`Step` is public and `'static`,** unlike the [status](./coroutines.md#the-games-status), which is private. It has no
+  lifetime and no type parameter, so the UI can keep one without holding on to the `Host`. `GameOver` doesn't carry the outcome: a `Ref` to it would keep
+  the `Host` borrowed in every arm of the `match`, because a `Ref` runs code when it drops. Without one, every arm can
+  use the `Host` freely, and the `GameOver` arm reads the outcome with `host.borrow_outcome()` or `host.outcome()`.
+- **An `event::Unhandled` holds the game like an `event::Resume` does,** since there is one inside it. Until it is
+  dropped, or its `Resume` is answered or dropped, every `step()` returns `Waiting`.
+- **The outcome stays in the status,** where `borrow_outcome()` can borrow it as often as the UI likes, instead of
+  being handed over once by the `step()` that ended the game.
 
 ## One suspension at a time
 
