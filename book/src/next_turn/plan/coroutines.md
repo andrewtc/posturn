@@ -185,36 +185,54 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 ```rust,ignore
 /// `posturn::event::Resume`. Handed to the handler registered with `Host::on_event`. Neither `Clone` nor `Copy`.
-pub struct Resume<E: Event> {
-   /// Owned by `emit`, which takes the response out once this handle is gone. Only `emit` creates a `Resume`.
-   slot: Weak<Cell<Option<E::Response>>>,
-}
+///
+/// Holds only a `Weak` to the response slot. `emit` owns the slot, and reads it once this handle is gone. Only `emit`
+/// creates a `Resume`.
+pub struct Resume<E: Event>(pub(crate) Weak<Cell<Option<E::Response>>>);
 
 impl<E: Event> Resume<E> {
    /// Answers the event: `emit` resolves to `Some(response)`. Consumes the resume handle, so an event is answered at
    /// most once, and dropping it lets the game continue.
    ///
-   /// Returns `Err(response)`, handing it back, if the game future that emitted the event is gone (its `Host` was
-   /// dropped, for example after "New Game"), since nothing is left to receive it.
-   pub fn with(self, response: E::Response) -> Result<(), E::Response> {
+   /// Returns the response in a `ResumeError` if the game is no longer waiting for it, for example because its `Host`
+   /// was dropped after "New Game".
+   pub fn with(self, response: E::Response) -> Result<(), ResumeError<E>> {
       // `emit` holds the slot's only `Rc`, so the slot lives exactly as long as the game waits for it.
-      match self.slot.upgrade() {
+      match self.0.upgrade() {
          Some(slot) => {
             slot.set(Some(response));
             Ok(())
          }
-         None => Err(response),
+         None => Err(ResumeError(response)),
       }
    }
 
    /// Answers the event with `E::Response::default()`: `()` for a notification.
-   pub fn with_default(self) -> Result<(), E::Response> where E::Response: Default {
+   pub fn with_default(self) -> Result<(), ResumeError<E>> where E::Response: Default {
       self.with(Default::default())
    }
 
    /// Lets the event go unanswered: `emit` resolves to `None`. The same as dropping the resume handle, but explicit.
    pub fn ignore(self) {}
 }
+
+/// `posturn::event::ResumeError`. The game is no longer waiting for this response. The field hands it back.
+pub struct ResumeError<E: Event>(pub E::Response);
+
+/// Prints the event's type, for example `ResumeError(my_game::MoveEvent { .. })`, so the response needn't be `Debug`.
+impl<E: Event> Debug for ResumeError<E> {
+   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+      f.debug_tuple("ResumeError").field(&format_args!("{} {{ .. }}", type_name::<E>())).finish()
+   }
+}
+
+impl<E: Event> Display for ResumeError<E> {
+   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+      write!(f, "The game is no longer waiting for a response to {}. HINT: Was its Host dropped?", type_name::<E>())
+   }
+}
+
+impl<E: Event> Error for ResumeError<E> {}
 
 // In `emit`, at each poll: a weak count of 0 means the `Resume` is gone. An empty slot means it went unanswered.
 poll_fn(|_| if Rc::weak_count(&slot) > 0 { Poll::Pending } else { Poll::Ready(()) }).await;
@@ -250,9 +268,9 @@ classDiagram
     }
 
     class Resume["Resume#lt;E#gt;"] {
-        -slot: Weak#lt;Cell#lt;Option#lt;E::Response#gt;#gt;#gt;
-        +with(response: E::Response) Result#lt;#40;#41;, E::Response#gt;
-        +with_default() Result#lt;#40;#41;, E::Response#gt;
+        ~0: Weak#lt;Cell#lt;Option#lt;E::Response#gt;#gt;#gt;
+        +with(response: E::Response) Result#lt;#40;#41;, ResumeError#lt;E#gt;#gt;
+        +with_default() Result#lt;#40;#41;, ResumeError#lt;E#gt;#gt;
         +ignore()
     }
 
@@ -280,6 +298,11 @@ classDiagram
 
 The resume handle is neither `Clone` nor `Send`: there is exactly one per `emit`.
 
+**Decided: a failed answer returns a `ResumeError<E>`, not the bare response.** `unwrap()` needs the error to be `Debug`,
+which a response needn't be, and a bare response wouldn't say what went wrong. `ResumeError` is generic over the event
+rather than the response, so that its message can name the event. It says only that the `emit` that asked is gone,
+usually because its `Host` was dropped. It doesn't mean that the game is poisoned: `host.is_poisoned()` tells that.
+
 ### Handles that outlive their `Host`
 
 **Decided:** any handle can outlive its game, for example when the UI starts a new game while still holding the old
@@ -289,7 +312,7 @@ and a resume handle nothing at all. Nothing steps the old game, so nothing break
 | Leftover handle | What happens |
 | --- | --- |
 | `event::Resume` dropped, or `ignore()` | nothing: the slot and the old `State` went with the `Host` |
-| `resume.with(response)` or `with_default()` | returns `Err(response)`: the response is handed back instead of being silently discarded |
+| `resume.with(response)` or `with_default()` | returns `Err(ResumeError(response))`: the response is handed back instead of being silently discarded |
 | `Handle` dropped | frees its handler or hook; the definition that referred to it is already gone |
 
 The `Result` from `with` and `with_default` is `#[must_use]`, so a UI that doesn't care writes

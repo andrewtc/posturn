@@ -367,7 +367,9 @@ to its response slot.
   else. Neither `Clone` nor `Copy`. `with(response)`, or `with_default()` when the `Response` implements `Default`,
   answers the event, filling the slot; `ignore()`, or dropping it, leaves the slot empty, so `emit` resolves to `None`.
   Either way the game continues once it is gone, which `emit` sees from the slot's weak count. If the game future is
-  already gone, `with` and `with_default` return `Err(response)`.
+  already gone, `with` and `with_default` return an `event::ResumeError`.
+- **`event::ResumeError<E>`.** The response nobody was waiting for, in its public field. Its `Debug` and `Display` name
+  the event, so the response needs neither.
 - **`event::Unhandled`.** An event that had no handler, returned by `Host::step()` in `Step::Unhandled`: the event and
   its `Resume`, boxed together as a private `Suspension<E>`, behind the private trait `AnySuspension`. Its
   `Debug` prints the event. `downcast::<E>()` returns both, typed, or hands

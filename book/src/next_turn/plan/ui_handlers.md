@@ -65,11 +65,11 @@ through an `Rc<RefCell<..>>` (the `ui` above).
 
 ### `event::Resume`
 
-- **`resume.with(response) -> Result<(), E::Response>` answers the event,** and lets the game continue: its
+- **`resume.with(response) -> Result<(), ResumeError<E>>` answers the event,** and lets the game continue: its
   `ctx.emit(..).await` resolves to `Some(response)`. It consumes the resume handle, so an event is
   answered at most once. It never borrows the `State`, so the UI can answer while it holds `host.game()`. If the
-  `Host` has since been dropped (e.g. after "New Game"), it returns `Err(response)` instead; see [Handles that outlive
-  their `Host`](./coroutines.md#handles-that-outlive-their-host).
+  `Host` has since been dropped (e.g. after "New Game"), it returns the response in an `event::ResumeError`
+  instead; see [Handles that outlive their `Host`](./coroutines.md#handles-that-outlive-their-host).
 - **`resume.with_default()` answers with `E::Response::default()`,** and exists only when the `Response` implements
   `Default`. For an event whose `Response` is `()`, it's how the handler says "presented": "play an animation, then
   continue" is just whatever owns the animation owning the `event::Resume`, and calling `with_default()` when the
@@ -202,7 +202,7 @@ impl<G: Game> game::Ctx<G> {
    pub async fn emit<E: Event>(&mut self, event: E) -> Option<E::Response> {
       // The game owns the response slot. The `Resume` holds nothing but a `Weak` to it.
       let slot = Rc::new(Cell::new(None));
-      let resume = event::Resume::new(Rc::downgrade(&slot));
+      let resume = event::Resume(Rc::downgrade(&slot));
 
       // Find the handler. The borrow of the `State` ends with the statement, before the handler is called.
       let handler = self.0.borrow().defs_by_type.get(&TypeId::of::<event::Def<E, G>>())

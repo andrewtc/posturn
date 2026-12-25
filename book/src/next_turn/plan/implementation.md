@@ -70,9 +70,11 @@ lint (the namesakes don't trigger it).
      (the callback in place), and `event::Def<E, G>` (one `Weak` handler, with an `insert` that panics while the
      current handler is alive);
    - `event::Resume<E>` (nothing but a `Weak<Cell<Option<E::Response>>>` to `emit`'s slot; neither `Clone` nor `Copy`; no
-     `Drop` impl), whose `with` fills the slot, or returns `Err(response)` once the game future is gone, and whose
-     `with_default`, where `E::Response: Default`, calls `with(Default::default())`, and whose `ignore` drops it,
+     `Drop` impl), whose `with` fills the slot, or returns `Err(ResumeError(response))` once the game future is gone, and
+     whose `with_default`, where `E::Response: Default`, calls `with(Default::default())`, and whose `ignore` drops it,
      leaving the slot empty;
+   - `event::ResumeError<E>(pub E::Response)`, whose `Debug` and `Display` name the event's type, and which implements
+     `Error`, none of them needing anything from the response;
    - the private `event::Suspension<E>(E, Resume<E>)`, whose `Debug` prints only the event, and the private trait
      `AnySuspension: Any + Debug`, with no methods, implemented for every `Suspension<E>`;
    - `event::Unhandled(Box<dyn AnySuspension>)`, deriving `Debug`, with a `pub(crate)` `new`, `is`, `downcast`, which
@@ -156,9 +158,9 @@ lint (the namesakes don't trigger it).
      error's `Display` message; a panic inside the game still propagates out of `try_step()`.
    - A panicking hook or handler poisons the `Host`: `is_poisoned()` becomes `true`, the next `step()`
      panics with the poisoned-game message, and the game value can still be read.
-   - After the `Host` is dropped, `event::Resume::with` and `with_default` return `Err(response)`, and dropping a
-     leftover `event::Resume` or `Handle` doesn't panic; dropping the `Host` frees the game value even while a resume
-     handle is held.
+   - After the `Host` is dropped, `event::Resume::with` and `with_default` return a `ResumeError` holding the
+     response, which `unwrap()` accepts even if the response isn't `Debug`, and dropping a leftover `event::Resume` or
+     `Handle` doesn't panic; dropping the `Host` frees the game value even while a resume handle is held.
    - `compile_fail`: holding `ctx.game_mut()` across `ctx.on_phase(..)`, and `host.game()` across
      `host.on_event(..)`.
    - A handle dropped straight away triggers the `#[must_use]` warning (a compile-fail doc test under
