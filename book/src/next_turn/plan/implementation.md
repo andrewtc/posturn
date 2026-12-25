@@ -69,17 +69,18 @@ lint (the namesakes don't trigger it).
    - the private `event::Callback<E, G>` alias, `dyn Fn(host::Ctx<'_, G>, &E, Resume<E>)`, `event::Handler<E, G>`
      (the callback in place), and `event::Def<E, G>` (one `Weak` handler, with an `insert` that panics while the
      current handler is alive);
-   - `event::Resume<E>` (nothing but a shared `Rc<Cell<Option<E::Response>>>` slot; neither `Clone` nor `Copy`; no
+   - `event::Resume<E>` (nothing but a `Weak<Cell<Option<E::Response>>>` to `emit`'s slot; neither `Clone` nor `Copy`; no
      `Drop` impl), whose `with` fills the slot, or returns `Err(response)` once the game future is gone, and whose
      `with_default`, where `E::Response: Default`, calls `with(Default::default())`, and whose `ignore` drops it,
      leaving the slot empty;
    - the private `event::Suspension<E>(E, Resume<E>)`, whose `Debug` prints only the event, and the private trait
      `AnySuspension: Any + Debug`, with no methods, implemented for every `Suspension<E>`;
-   - `event::Unhandled(Box<dyn AnySuspension>)`, deriving `Debug`, with a `pub(crate)` `new`, `is`, `downcast`, which hands `self` back on a mismatch, and `on`, which starts an `event::Match<R>`: a chain of
+   - `event::Unhandled(Box<dyn AnySuspension>)`, deriving `Debug`, with a `pub(crate)` `new`, `is`, `downcast`, which
+     hands `self` back on a mismatch, and `on`, which starts an `event::Match<R>`: a chain of
      further `on`s, ended by `otherwise` or by dropping it;
    - `game::Ctx::emit`, returning `Option<E::Response>`, which either sets `Waiting`, releases the `State`, and
      calls the handler or, with no live handler, sets `Status::Unhandled`; it then returns `Pending` at
-     every poll while the slot's strong count shows the `Resume` alive, then sets `InProgress` and takes what is in
+     every poll while the slot's weak count shows the `Resume` alive, then sets `InProgress` and takes what is in
      the slot.
 9. **`posturn::host`, part 2** (`host.rs`): `Host<G: Game>` with:
    - `new(game: G)`, for `G: SetUp`: runs `set_up` on a fresh `State`, moves the game value into it and it into an

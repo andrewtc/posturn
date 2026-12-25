@@ -200,9 +200,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 ```rust,ignore
 impl<G: Game> game::Ctx<G> {
    pub async fn emit<E: Event>(&mut self, event: E) -> Option<E::Response> {
-      // The `Resume` holds nothing but the other end of the response slot.
+      // The game owns the response slot. The `Resume` holds nothing but a `Weak` to it.
       let slot = Rc::new(Cell::new(None));
-      let resume = event::Resume::new(Rc::clone(&slot));
+      let resume = event::Resume::new(Rc::downgrade(&slot));
 
       // Find the handler. The borrow of the `State` ends with the statement, before the handler is called.
       let handler = self.0.borrow().defs_by_type.get(&TypeId::of::<event::Def<E, G>>())
@@ -219,7 +219,7 @@ impl<G: Game> game::Ctx<G> {
 
       // Ready on the first poll if the handler answered or let go inside the callback; otherwise `Pending` at every
       // poll until the `Resume` is gone. An unhandled event is always `Pending` at first: its `Resume` is in the status.
-      poll_fn(|_| if Rc::strong_count(&slot) > 1 { Poll::Pending } else { Poll::Ready(()) }).await;
+      poll_fn(|_| if Rc::weak_count(&slot) > 0 { Poll::Pending } else { Poll::Ready(()) }).await;
       self.0.borrow_mut().status = Status::InProgress;
       slot.take() // Empty if the handler let the event go unanswered.
    }

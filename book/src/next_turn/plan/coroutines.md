@@ -151,30 +151,31 @@ Phases never touch the status.
 
 ## Waiting by polling
 
-**Decided: `step()` doesn't decide whether the game can continue. It polls, and `emit` decides.** `emit` and the
-`event::Resume` share one response slot, `Rc<Cell<Option<E::Response>>>`, and nothing else. While the game waits,
-every poll reaches `emit`'s own check of the slot's strong count:
+**Decided: `step()` doesn't decide whether the game can continue. It polls, and `emit` decides.** `emit` owns
+a response slot, `Rc<Cell<Option<E::Response>>>`, and the `event::Resume` holds a `Weak` to it, and nothing else. While
+the game waits, every poll reaches `emit`'s own check of the slot's weak count:
 
-- **2:** the `Resume` is still alive, so `emit` returns `Pending`, and the status stays `Waiting`;
-- **1:** the `Resume` is gone, answered or not, so `emit` sets `InProgress` and takes what is in the slot.
+- **1:** the `Resume` is still alive, so `emit` returns `Pending`, and the status stays `Waiting`;
+- **0:** the `Resume` is gone, answered or not, so `emit` sets `InProgress` and takes what is in the slot.
 
 So `step()` polls whenever the game is neither over nor poisoned, and tells the two kinds of `Pending` apart by the
 status: `Waiting` means a handler or the UI still holds the resume handle, `Unhandled` that `emit` has just handed over
 an event nobody handles, and `InProgress` that the game awaited something `posturn` didn't create.
 
 - **Nothing counts the owners of the `State`.** Only the `Host` and the `game::Ctx` hold the `State`'s `Rc`. The resume
-  handle holds only its slot, and registration handles only their own handler or hook (see [Inside the
+  handle holds only a `Weak` to its slot, and registration handles only their own handler or hook (see [Inside the
   `State`](./host.md#inside-the-state)), so neither can keep the game waiting, or form a cycle through the game value.
-- **The resume handle has no `Drop` impl.** Dropping it just drops its end of the slot, which is what `emit` sees.
+- **The resume handle has no `Drop` impl.** Dropping it just drops its `Weak`, which is what `emit` sees.
 - **Polling while waiting is cheap.** Each `step()` goes down through the phases the game is in to `emit`'s check, and
   comes back `Pending`: no game code runs, and nothing is borrowed. The UI can call `step()` every frame without
   tracking the resume handle itself.
 
 ## `event::Resume`
 
-An event ends in one of two ways: an answer, or none. The answer travels through a slot that `emit` creates and shares
-with the `event::Resume`: the slot's strong count says whether the `Resume` is gone, and its contents are the
-`E::Response`, fully typed, or nothing. The slot is outside the `State` on purpose: a UI may answer while it holds
+An event ends in one of two ways: an answer, or none. The answer travels through a slot that `emit` creates and owns,
+and that the `event::Resume` refers to through a `Weak`. Each side can tell whether the other is gone: `emit` from the
+slot's weak count, and the `Resume` because `upgrade()` fails. The slot's contents are the `E::Response`, fully typed, or
+nothing. The slot is outside the `State` on purpose: a UI may answer while it holds
 `host.game()`, so answering must not borrow the `State`.
 
 <!--
@@ -185,8 +186,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 ```rust,ignore
 /// `posturn::event::Resume`. Handed to the handler registered with `Host::on_event`. Neither `Clone` nor `Copy`.
 pub struct Resume<E: Event> {
-   /// Shared with `emit`, which takes the response out once this handle is gone. Only `emit` creates a `Resume`.
-   response: Rc<Cell<Option<E::Response>>>,
+   /// Owned by `emit`, which takes the response out once this handle is gone. Only `emit` creates a `Resume`.
+   slot: Weak<Cell<Option<E::Response>>>,
 }
 
 impl<E: Event> Resume<E> {
@@ -196,10 +197,14 @@ impl<E: Event> Resume<E> {
    /// Returns `Err(response)`, handing it back, if the game future that emitted the event is gone (its `Host` was
    /// dropped, for example after "New Game"), since nothing is left to receive it.
    pub fn with(self, response: E::Response) -> Result<(), E::Response> {
-      // `emit` holds the slot's other `Rc` for as long as the game future exists.
-      if Rc::strong_count(&self.response) == 1 { return Err(response) }
-      self.response.set(Some(response));
-      Ok(())
+      // `emit` holds the slot's only `Rc`, so the slot lives exactly as long as the game waits for it.
+      match self.slot.upgrade() {
+         Some(slot) => {
+            slot.set(Some(response));
+            Ok(())
+         }
+         None => Err(response),
+      }
    }
 
    /// Answers the event with `E::Response::default()`: `()` for a notification.
@@ -211,8 +216,8 @@ impl<E: Event> Resume<E> {
    pub fn ignore(self) {}
 }
 
-// In `emit`, at each poll: a strong count of 1 means the `Resume` is gone. An empty slot means it went unanswered.
-poll_fn(|_| if Rc::strong_count(&slot) > 1 { Poll::Pending } else { Poll::Ready(()) }).await;
+// In `emit`, at each poll: a weak count of 0 means the `Resume` is gone. An empty slot means it went unanswered.
+poll_fn(|_| if Rc::weak_count(&slot) > 0 { Poll::Pending } else { Poll::Ready(()) }).await;
 let response: Option<E::Response> = slot.take();
 ```
 <!-- SPDX-SnippetEnd -->
@@ -245,7 +250,7 @@ classDiagram
     }
 
     class Resume["Resume#lt;E#gt;"] {
-        -response: Rc#lt;Cell#lt;Option#lt;E::Response#gt;#gt;#gt;
+        -slot: Weak#lt;Cell#lt;Option#lt;E::Response#gt;#gt;#gt;
         +with(response: E::Response) Result#lt;#40;#41;, E::Response#gt;
         +with_default() Result#lt;#40;#41;, E::Response#gt;
         +ignore()
@@ -279,11 +284,11 @@ The resume handle is neither `Clone` nor `Send`: there is exactly one per `emit`
 
 **Decided:** any handle can outlive its game, for example when the UI starts a new game while still holding the old
 turn's prompt, or a screen that still holds its handles. A registration handle keeps alive only its own registration,
-and a resume handle only its response slot. Nothing steps the old game, so nothing breaks:
+and a resume handle nothing at all. Nothing steps the old game, so nothing breaks:
 
 | Leftover handle | What happens |
 | --- | --- |
-| `event::Resume` dropped, or `ignore()` | frees its slot; the old `State` went with its `Host` |
+| `event::Resume` dropped, or `ignore()` | nothing: the slot and the old `State` went with the `Host` |
 | `resume.with(response)` or `with_default()` | returns `Err(response)`: the response is handed back instead of being silently discarded |
 | `Handle` dropped | frees its handler or hook; the definition that referred to it is already gone |
 

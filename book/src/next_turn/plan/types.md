@@ -348,8 +348,8 @@ How `Resume` holds the game until the event is answered is drawn under [Under th
 hood](./coroutines.md#eventresume). See also [Events](./events.md) and [Handing control to the UI](./ui_handlers.md).
 
 **Who keeps what alive.** Each handler is owned by exactly one `Rc`, held by its `Handle`; the definition refers to it
-through a `Weak`. An `event::Resume` keeps no handler alive, and not the `State` either: it holds only its response
-slot.
+through a `Weak`. An `event::Resume` keeps no handler alive, and not the `State` either: it holds only a `Weak`
+to its response slot.
 
 - **`Event`** (trait, on top of `Any` and `Debug`). Declares a type as an event. `ctx.emit(ev).await` resolves to `Some` of its associated `Response`
   (`()` for an event that only tells the host something), or to `None` if nobody answered. The private types here also
@@ -363,13 +363,14 @@ slot.
 - **`event::Callback<E, G>`** (private type alias). The handler's callback with its closure type erased: `dyn
   Fn(host::Ctx<'_, G>, &E, Resume<E>)`. `Fn`, not `FnMut`, so it can be called through the handler's shared `Rc`
   without a `RefCell`; state belongs in the UI's own state, not in the callback.
-- **`event::Resume<E>`.** What the handler receives: a typed slot for the response, shared with `emit`, and nothing
+- **`event::Resume<E>`.** What the handler receives: a `Weak` to `emit`'s typed slot for the response, and nothing
   else. Neither `Clone` nor `Copy`. `with(response)`, or `with_default()` when the `Response` implements `Default`,
   answers the event, filling the slot; `ignore()`, or dropping it, leaves the slot empty, so `emit` resolves to `None`.
-  Either way the game continues once it is gone, which `emit` sees from the slot's strong count. If the game future is
+  Either way the game continues once it is gone, which `emit` sees from the slot's weak count. If the game future is
   already gone, `with` and `with_default` return `Err(response)`.
 - **`event::Unhandled`.** An event that had no handler, returned by `Host::step()` in `Step::Unhandled`: the event and
-  its `Resume`, boxed together as a private `Suspension<E>`, behind the private trait `AnySuspension`. Its `Debug` prints the event. `downcast::<E>()` returns both, typed, or hands
+  its `Resume`, boxed together as a private `Suspension<E>`, behind the private trait `AnySuspension`. Its
+  `Debug` prints the event. `downcast::<E>()` returns both, typed, or hands
   the `Unhandled` back; `is::<E>()` only looks. `on(|event: E, resume| ..)` starts an
   **`event::Match<R>`**, a chain of `on`s that runs the first closure whose event type matches, ended by `otherwise`.
   Dropping either drops the `Resume`, so `emit` resolves to `None`. See [Events nobody handles](./events.md#events-nobody-handles).

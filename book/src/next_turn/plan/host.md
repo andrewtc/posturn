@@ -21,8 +21,8 @@ and the registration [`Handle`](./events.md#handles). `Host` and the host's cont
 **Decided:** `State`, `game::Ctx`, `host::Ctx`, and `Host` are generic over the game type `G: Game`, so that each of
 them can hand out the [game value](./games.md#borrowing-the-game) as a `G`, and so that
 [`ctx.game_over(outcome)`](./driving.md#ending-the-game) and `host.outcome()` deal in the game's own `G::Outcome`,
-checked at compile time. The resume handle is not: it holds only its response slot. The message traits (`Event`,
-`Phase`) are not. The definitions that hold handlers and hooks are, privately, since every
+checked at compile time. The resume handle is not: it holds only a `Weak` to its response slot. The message
+traits (`Event`, `Phase`) are not. The definitions that hold handlers and hooks are, privately, since every
 callback receives a `host::Ctx<'_, G>` or a `game::Ctx<G>`.
 
 | | `State<G>` | `game::Ctx<G>` | `host::Ctx<'a, G>` | `Host<G>` |
