@@ -18,8 +18,6 @@ exclude = [".*", "examples"]
 [features]
 fixture = []
 
-[dependencies]
-
 [dev-dependencies]
 posturn = { path = ".", features = ["fixture"] }
 crossterm = "^0.26"
