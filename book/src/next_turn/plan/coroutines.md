@@ -219,16 +219,17 @@ impl<E: Event> Resume<E> {
 /// `posturn::event::ResumeError`. The game is no longer waiting for this response. The field hands it back.
 pub struct ResumeError<E: Event>(pub E::Response);
 
-/// Prints the event's type, for example `ResumeError(my_game::MoveEvent { .. })`, so the response needn't be `Debug`.
+/// Names the event's type, as in `posturn::event::ResumeError<my_game::MoveEvent>(..)`, so the response needn't be
+/// `Debug`.
 impl<E: Event> Debug for ResumeError<E> {
    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-      f.debug_tuple("ResumeError").field(&format_args!("{} {{ .. }}", type_name::<E>())).finish()
+      f.debug_tuple(type_name::<Self>()).finish_non_exhaustive()
    }
 }
 
 impl<E: Event> Display for ResumeError<E> {
    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-      write!(f, "The game is no longer waiting for a response to {}. HINT: Was its Host dropped?", type_name::<E>())
+      write!(f, "The Game is no longer awaiting a response to {}. HINT: Was the Host dropped?", type_name::<E>())
    }
 }
 
